@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from ml import multitask as mt
-from ml.compare_val_by_ec import STYLE, bootstrap_weights
+from ml.compare_val_by_ec import COLORS, STYLE, _tidy, bootstrap_weights, mark
 from scripts.features.extract import file_sha256
 from scripts.features.fourier import K_LABELS, excess
 from scripts.preprocessing.schema import atomic_write_json
@@ -192,6 +192,37 @@ def analyze(output, sets, seeds, val, boots, boot_seed):
     return per_set, delta
 
 
+def plot_scatter(output, sets, seeds, val):
+    """True vs predicted validation eC per set (seed-mean prediction), linear axes, as in compare_val_by_ec."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    pred = load_predictions(output, sets, seeds, val)
+    y = val["eC"]
+    p = {s: np.mean([pred[s, seed][:, 3] for seed in seeds], axis=0) for s in sets}
+    lo = min(y.min(), *(v.min() for v in p.values()))
+    hi = max(y.max(), *(v.max() for v in p.values()))
+    e = np.quantile(y, np.linspace(0, 1, 21))
+    k = np.clip(np.digitize(y, e[1:-1]), 0, 19)
+    fig, axes = plt.subplots(1, len(sets), figsize=(4.6 * len(sets), 4.8), squeeze=False)
+    for c, s in enumerate(sets):
+        ax, px = axes[0, c], p[s]
+        ax.scatter(y, px, s=6, alpha=.35, color=COLORS[c % len(COLORS)], linewidths=0)
+        ax.plot([np.median(y[k == i]) for i in range(20)], [np.median(px[k == i]) for i in range(20)],
+                color="#24323a", lw=1.6, label="median prediction per 5% bin")
+        ax.plot([lo, hi], [lo, hi], color="#8a8a85", lw=.9, ls="--", label="y = x")
+        ax.set(xlim=(lo, hi), ylim=(lo, hi), xlabel="true eC", ylabel="predicted eC")
+        mark(ax)
+        r2 = 1 - np.sum((px - y) ** 2) / np.sum((y - y.mean()) ** 2)
+        ax.set_title(f"{s} (seed-mean prediction of {len(seeds)})\nR² {r2:.3f} · RMSE "
+                     f"{np.sqrt(np.mean((px - y) ** 2)):.3f}", fontsize=11)
+        _tidy(ax); ax.legend(frameon=False, fontsize=8, loc="upper left")
+    fig.tight_layout()
+    (output / "assets").mkdir(exist_ok=True)
+    fig.savefig(output / "assets" / "diagonal.png", dpi=110); plt.close(fig)
+    return "assets/diagonal.png"
+
+
 def reproduction(output, val):
     """base/seed42 against the baseline multitask run's saved validation predictions."""
     base = _resolve(BASELINE) / "predictions_val_xgb_mlp.npz"
@@ -210,7 +241,7 @@ def _fmt(x):
     return "—" if x is None or not np.isfinite(x) else f"{x:.4g}"
 
 
-def write_report(output, summary):
+def write_report(output, summary, diagonal=None):
     sets, seeds = summary["sets"], summary["seeds"]
     rows = "".join(
         f"<tr><td>{html.escape(s)}</td><td>{summary['n_features'][s]}</td>" + "".join(
@@ -244,7 +275,11 @@ def write_report(output, summary):
             "<h2>1. Validation metrics per set</h2><p class='note'>Mean over seeds [min, max]. eC slices use the true eC. "
             "d R² on rows where that corruption is active.</p>"
             f"<table>{head}{rows}</table>"
-            "<h2>2. Paired Δ against base</h2>"
+            + (f"<h3>True vs predicted eC (validation)</h3><p class='note'>Linear axes; per set the prediction is the "
+               "mean over seeds (R² and RMSE of that mean, so slightly better than the per-seed means in the table). "
+               "Dark line: median prediction in 5% equal-count bins of the true eC; dashed: y = x; dotted: eC = 0.05 "
+               f"and 1.</p><img src='{diagonal}' alt='True vs predicted eC per set'>" if diagonal else "")
+            + "<h2>2. Paired Δ against base</h2>"
             f"<p class='note'>Per-seed difference averaged over seeds; 95% interval from {summary['bootstrap']} resamples of "
             "the validation sources (the same resample applied to both sets). Green/red: interval excludes 0 and the "
             "change is better/worse. A block helps only if its interval excludes 0 on eC RMSE overall, or on eC &gt; 1 "
@@ -300,7 +335,7 @@ def main(argv=None):
                    n_features=n_features, added_features=added, seconds=seconds, metrics=per_set, delta=delta,
                    reproduction=reproduction(output, val), note=a.note or previous.get("note"))
     atomic_write_json(output / "summary.json", summary)
-    write_report(output, summary)
+    write_report(output, summary, plot_scatter(output, a.sets, a.seeds, val))
     print("Image-feature experiment report:", output / "report.html", flush=True)
 
 

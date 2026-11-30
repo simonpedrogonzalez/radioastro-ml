@@ -16,6 +16,7 @@ bin, with its own paired bootstrap interval, so "better at large/small eC" can b
   #   --run v2.1-nocap=ml/runs/matched-v2.1-noampcap-all22-dirty
   #   --run v2.2=ml/runs/matched-v2.2-all22-dirty --run v2.3=ml/runs/matched-v2.3-all22-dirty
   #   (+ the v2.2 tail-weighted runs; runs whose folder is missing are skipped; first run is the reference)
+  # A --run may also be an ml.ec_only folder (eC-only model, several seeds): metrics are averaged over seeds.
 """
 from __future__ import annotations
 
@@ -74,11 +75,25 @@ def load(val_root, runs, model):
     pred = {}
     for name, run in runs:
         run = _resolve(run)
+        if (run / "ec_only.json").exists():   # ml.ec_only run: one eC prediction per seed
+            meta = json.loads((run / "ec_only.json").read_text())
+            stack = []
+            for s in meta["seeds"]:
+                with np.load(run / f"predictions_val_seed{s['seed']}.npz", allow_pickle=False) as z:
+                    ids, eC = np.asarray(z["row_ids"]).astype(str), np.asarray(z["eC"], float)
+                if not np.array_equal(ids, truth["row_ids"]):
+                    raise ValueError(f"{run}: validation rows differ from {npz}")
+                stack.append(eC)
+            pred[name] = np.vstack(stack)
+            pred[name + "__kind"] = f"eC-only xgb_mlp, {len(stack)} seeds"
+            pred[name + "__train_rows"] = meta["train_rows"]
+            continue
         with np.load(run / f"predictions_val_{model}.npz", allow_pickle=False) as z:
             ids, decoded = np.asarray(z["row_ids"]).astype(str), np.asarray(z["decoded"], float)
         if not np.array_equal(ids, truth["row_ids"]):
             raise ValueError(f"{run}: validation rows differ from {npz} (was it scored on another val set?)")
-        pred[name] = decoded[:, EC_COLUMN]
+        pred[name] = decoded[None, :, EC_COLUMN]   # seeds x rows; multitask runs have one seed
+        pred[name + "__kind"] = f"multitask {model}"
         summary = json.loads((run / "results.json").read_text())
         pred[name + "__train_rows"] = summary.get("train_rows")
         pred[name + "__part_weights"] = summary.get("part_weights")
@@ -125,6 +140,13 @@ def weighted_metrics(y, p, w):
         return dict(r2=1 - sse / sst, rmse=rmse, rel_rmse=rmse / mean)
 
 
+def seed_metrics(y, P, w):
+    """weighted_metrics averaged over seeds (P: seeds x rows), plus each seed's values (point estimates only)."""
+    per = [weighted_metrics(y, p, w) for p in P]
+    with np.errstate(invalid="ignore"):
+        return {k: np.nanmean([m[k] for m in per], axis=0) for k in per[0]}, per
+
+
 def bootstrap_weights(sources, boots, seed):
     """Row weights = how many times each row's source was drawn (sources resampled with replacement)."""
     names, index = np.unique(sources, return_inverse=True)
@@ -140,28 +162,30 @@ def analyze(truth, pred, names, edges, boots, seed):
     ref = names[0]
     bins, overall = [], {}
     for name in names:
-        point = weighted_metrics(y, pred[name], np.ones(len(y)))
-        boot = weighted_metrics(y, pred[name], W)
+        point, per = seed_metrics(y, pred[name], np.ones(len(y)))
+        boot, _ = seed_metrics(y, pred[name], W)
         overall[name] = {k: dict(value=float(point[k][0]), lo=float(np.nanpercentile(boot[k], 2.5)),
-                                 hi=float(np.nanpercentile(boot[k], 97.5))) for k in point}
+                                 hi=float(np.nanpercentile(boot[k], 97.5)), seeds=[float(m[k][0]) for m in per])
+                         for k in point}
     for b in range(len(edges) - 1):
         sel = which == b
         entry = dict(lo=float(y[sel].min()), hi=float(y[sel].max()), median_eC=float(np.median(y[sel])),
                      sd_eC=float(np.std(y[sel])),
                      n=int(sel.sum()), sources=int(len(set(truth["source_ids"][sel]))), runs={})
-        ref_boot = weighted_metrics(y[sel], pred[ref][sel], W[:, sel])
+        ref_boot, _ = seed_metrics(y[sel], pred[ref][:, sel], W[:, sel])
+        ref_point, _ = seed_metrics(y[sel], pred[ref][:, sel], np.ones(int(sel.sum())))
         for name in names:
-            point = weighted_metrics(y[sel], pred[name][sel], np.ones(int(sel.sum())))
-            boot = weighted_metrics(y[sel], pred[name][sel], W[:, sel])
+            point, per = seed_metrics(y[sel], pred[name][:, sel], np.ones(int(sel.sum())))
+            boot, _ = seed_metrics(y[sel], pred[name][:, sel], W[:, sel])
             entry["runs"][name] = {}
             for k in point:
                 diff = boot[k] - ref_boot[k]
                 entry["runs"][name][k] = dict(
                     value=float(point[k][0]), lo=float(np.nanpercentile(boot[k], 2.5)),
-                    hi=float(np.nanpercentile(boot[k], 97.5)),
-                    diff=float(point[k][0] - weighted_metrics(y[sel], pred[ref][sel], np.ones(int(sel.sum())))[k][0]),
+                    hi=float(np.nanpercentile(boot[k], 97.5)), seeds=[float(m[k][0]) for m in per],
+                    diff=float(point[k][0] - ref_point[k][0]),
                     diff_lo=float(np.nanpercentile(diff, 2.5)), diff_hi=float(np.nanpercentile(diff, 97.5)))
-            entry["runs"][name]["median_signed_error"] = float(np.median(pred[name][sel] - y[sel]))
+            entry["runs"][name]["median_signed_error"] = float(np.median(pred[name][:, sel].mean(0) - y[sel]))
         bins.append(entry)
     return bins, overall
 
@@ -186,11 +210,11 @@ def _tidy(ax, log_x=False):
 def plot_diagonal(truth, pred, names, overall, assets):
     y = truth["eC"]
     fig, axes = plt.subplots(2, len(names), figsize=(4.6 * len(names), 9), squeeze=False)
-    all_p = np.concatenate([pred[n] for n in names])
+    all_p = np.concatenate([pred[n].mean(0) for n in names])
     lo, hi = min(y.min(), all_p.min()), max(y.max(), all_p.max())
     floor = max(1e-3, np.quantile(y[y > 0], .001))
     for c, name in enumerate(names):
-        p = pred[name]
+        p = pred[name].mean(0)   # mean over seeds (multitask runs: the single prediction)
         for row, log in ((0, False), (1, True)):
             ax = axes[row, c]
             px = np.clip(p, floor, None) if log else p
@@ -211,7 +235,8 @@ def plot_diagonal(truth, pred, names, overall, assets):
             ax.set(xlabel="true eC", ylabel="predicted eC" + (" (log; ≤ floor clipped)" if log else ""))
             if row == 0:
                 o = overall[name]
-                ax.set_title(f"{name}\nR² {o['r2']['value']:.3f} · RMSE {o['rmse']['value']:.3f}", fontsize=11)
+                seeds = f" (seed-mean prediction of {len(pred[name])})" if len(pred[name]) > 1 else ""
+                ax.set_title(f"{name}{seeds}\nR² {o['r2']['value']:.3f} · RMSE {o['rmse']['value']:.3f}", fontsize=11)
             _tidy(ax, log); ax.legend(frameon=False, fontsize=8, loc="upper left")
     fig.tight_layout()
     fig.savefig(assets / "diagonal.png", dpi=110); plt.close(fig)
@@ -288,6 +313,10 @@ def plot_aligned(truth, train, bins, names, assets):
                         ms=5.5, lw=1.4, capsize=2.5, color=COLORS[c], label=f"{name} (median over bins {med:.3g})",
                         zorder=3)
             ax.axhline(med, color=COLORS[c], ls="--", lw=1.1, alpha=.9, zorder=2)
+            seeds = np.array([b["runs"][name][key]["seeds"] for b in bins])   # bins x seeds
+            if seeds.shape[1] > 1:   # each seed's own value, so seed-to-seed spread is visible
+                ax.scatter(np.repeat(x * offsets[c], seeds.shape[1]), seeds.ravel(), s=9, color=COLORS[c],
+                           alpha=.45, linewidths=0, zorder=3)
         if key == "r2":
             ax.set_yscale("symlog", linthresh=1)   # linear in [-1, 1]; very negative bins compressed
             ax.axhline(0, color="#24323a", lw=.7, zorder=2)
@@ -326,18 +355,26 @@ def diff_cell(m, higher_is_better):
 def report(output, args, truth, pred, names, bins, overall, images):
     ref = names[0]
     parts = [f"<!doctype html><meta charset='utf-8'><title>eC by severity</title>{STYLE}",
-             f"<h1>{html.escape(args.model)}: eC accuracy by true eC, per training set</h1>",
+             f"<h1>{html.escape(args.title or args.model + ': eC accuracy by true eC, per training set')}</h1>",
              f"<p class='note'>Same validation rows for every run: <code>{html.escape(str(args.val))}</code> "
              f"({len(truth['eC'])} rows, {len(set(truth['source_ids']))} sources). Bins are equal-count bins of the "
              f"validation eC ({len(bins)} bins), shared by all runs. Intervals: 95% source bootstrap "
              f"({args.boots} resamples of validation sources). Reference for paired differences: <b>{html.escape(ref)}</b>.</p>",
+             *(["<p class='note'>Runs with several seeds: every metric is the mean over seeds of each seed's own metric "
+                "(the expected single model, not a seed ensemble); the bootstrap resamples the same sources for all "
+                "seeds, so intervals cover source sampling, and the faint dots in the per-bin panels are the individual "
+                "seeds (seed-to-seed spread). The true-vs-predicted plots show the seed-mean prediction.</p>"]
+               if any(len(pred[n]) > 1 for n in names) else []),
              "<h2>Runs</h2>",
-             table(["Run", "Path", "Train rows", "Row weights / target scales", "R² (all val)", "RMSE (all val)"],
-                   [[html.escape(n), f"<code>{html.escape(p)}</code>", str(pred.get(n + '__train_rows') or '—'),
+             table(["Run", "Model", "Path", "Train rows", "Row weights / target scales", "R² (all val)",
+                    "R² per seed", "RMSE (all val)"],
+                   [[html.escape(n), html.escape(pred[n + "__kind"]), f"<code>{html.escape(p)}</code>",
+                     str(pred.get(n + '__train_rows') or '—'),
                      html.escape(", ".join([f"{k}={v:g}" for k, v in (pred.get(n + '__part_weights') or {}).items()]
                                            + ([f"scales from {pred[n + '__scale_part']}"] if pred.get(n + '__scale_part') else []))
                                  or "all 1 / own"),
                      f"{fmt(overall[n]['r2']['value'])} [{fmt(overall[n]['r2']['lo'])}, {fmt(overall[n]['r2']['hi'])}]",
+                     ", ".join(f"{v:.3f}" for v in overall[n]['r2']['seeds']),
                      f"{fmt(overall[n]['rmse']['value'])} [{fmt(overall[n]['rmse']['lo'])}, {fmt(overall[n]['rmse']['hi'])}]"]
                     for n, p in args.runs]),
              "<h2>True vs predicted eC</h2>",
@@ -390,7 +427,8 @@ def main():
     p.add_argument("--train", action="append", metavar="NAME=PATH",
                    help="Training set of run NAME (run folder or manifest), for the distribution panel. "
                         "Default: the v2, v2.1, v2.1 no-cap and v2.2 training sets.")
-    p.add_argument("--model", default="xgb_mlp")
+    p.add_argument("--model", default="xgb_mlp", help="Multitask model whose eC column is read (ml.ec_only runs need none)")
+    p.add_argument("--title", help="Report heading (default: '<model>: eC accuracy by true eC, per training set')")
     p.add_argument("--bins", type=int, default=10, help="Equal-count eC bins (default 10)")
     p.add_argument("--boots", type=int, default=1000)
     p.add_argument("--seed", type=int, default=0)
