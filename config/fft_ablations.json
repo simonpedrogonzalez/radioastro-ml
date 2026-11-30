@@ -1,0 +1,909 @@
+{
+ "plan": "docs/fft_ablation_plan.md",
+ "version": 1,
+ "note": "columns name scripts/features/fourier_variants.py NAMES; S./peak.k/patch.k columns enter as training-control z of the log share, all others directly. Arms of an interaction: [neither, factor1, factor2, both].",
+ "practical_margin": 0.01,
+ "bootstrap": 1000,
+ "seeds": [
+  42,
+  43,
+  44
+ ],
+ "configs": [
+  {
+   "id": "B",
+   "stage": "A",
+   "channel": "",
+   "change": "No Fourier features (all22 only)",
+   "columns": [],
+   "compare": []
+  },
+  {
+   "id": "C0",
+   "stage": "A",
+   "channel": "C",
+   "change": "Original C features: 6 top-k power shares + 2 geometry",
+   "columns": [
+    "C.base.S.k1",
+    "C.base.S.k3",
+    "C.base.S.k10",
+    "C.base.S.k30",
+    "C.base.S.p0.1",
+    "C.base.S.p1",
+    "C.base.peak_cpb",
+    "C.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "B",
+     "question": "Does the original C spectrum help over no Fourier features?"
+    }
+   ]
+  },
+  {
+   "id": "R0",
+   "stage": "A",
+   "channel": "R",
+   "change": "Original R features: 6 top-k power shares + 2 geometry",
+   "columns": [
+    "R.base.S.k1",
+    "R.base.S.k3",
+    "R.base.S.k10",
+    "R.base.S.k30",
+    "R.base.S.p0.1",
+    "R.base.S.p1",
+    "R.base.peak_cpb",
+    "R.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "B",
+     "question": "Does the original R spectrum help over no Fourier features?"
+    }
+   ]
+  },
+  {
+   "id": "C0+R0",
+   "stage": "A",
+   "channel": "CR",
+   "change": "Original C and R features together (the current fft block)",
+   "columns": [
+    "C.base.S.k1",
+    "C.base.S.k3",
+    "C.base.S.k10",
+    "C.base.S.k30",
+    "C.base.S.p0.1",
+    "C.base.S.p1",
+    "C.base.peak_cpb",
+    "C.base.angconc",
+    "R.base.S.k1",
+    "R.base.S.k3",
+    "R.base.S.k10",
+    "R.base.S.k30",
+    "R.base.S.p0.1",
+    "R.base.S.p1",
+    "R.base.peak_cpb",
+    "R.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "B",
+     "question": "Does the original pair help over no Fourier features?"
+    },
+    {
+     "vs": "C0",
+     "question": "Does adding R to C help?"
+    },
+    {
+     "vs": "R0",
+     "question": "Does adding C to R help?"
+    }
+   ]
+  },
+  {
+   "id": "Cconc",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: the 6 concentration shares only",
+   "columns": [
+    "C.base.S.k1",
+    "C.base.S.k3",
+    "C.base.S.k10",
+    "C.base.S.k30",
+    "C.base.S.p0.1",
+    "C.base.S.p1"
+   ],
+   "compare": [
+    {
+     "vs": "C0",
+     "question": "C: are the 6 shares alone as good as shares + geometry?"
+    }
+   ]
+  },
+  {
+   "id": "Cgeom",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: the 2 geometry features only",
+   "columns": [
+    "C.base.peak_cpb",
+    "C.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "C0",
+     "question": "C: is geometry alone as good as shares + geometry?"
+    }
+   ]
+  },
+  {
+   "id": "Rconc",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: the 6 concentration shares only",
+   "columns": [
+    "R.base.S.k1",
+    "R.base.S.k3",
+    "R.base.S.k10",
+    "R.base.S.k30",
+    "R.base.S.p0.1",
+    "R.base.S.p1"
+   ],
+   "compare": [
+    {
+     "vs": "R0",
+     "question": "R: are the 6 shares alone as good as shares + geometry?"
+    }
+   ]
+  },
+  {
+   "id": "Rgeom",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: the 2 geometry features only",
+   "columns": [
+    "R.base.peak_cpb",
+    "R.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "R0",
+     "question": "R: is geometry alone as good as shares + geometry?"
+    }
+   ]
+  },
+  {
+   "id": "Cwin",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: original features after a Tukey(0.25) image taper",
+   "columns": [
+    "C.win.S.k1",
+    "C.win.S.k3",
+    "C.win.S.k10",
+    "C.win.S.k30",
+    "C.win.S.p0.1",
+    "C.win.S.p1",
+    "C.win.peak_cpb",
+    "C.win.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "C0",
+     "question": "C: does mild edge tapering help?"
+    }
+   ]
+  },
+  {
+   "id": "Rwin",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: original features after a Tukey(0.25) image taper",
+   "columns": [
+    "R.win.S.k1",
+    "R.win.S.k3",
+    "R.win.S.k10",
+    "R.win.S.k30",
+    "R.win.S.p0.1",
+    "R.win.S.p1",
+    "R.win.peak_cpb",
+    "R.win.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "R0",
+     "question": "R: does mild edge tapering help?"
+    }
+   ]
+  },
+  {
+   "id": "Ck",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: shares of the top 1/3/10/30 cells + 2 geometry",
+   "columns": [
+    "C.base.S.k1",
+    "C.base.S.k3",
+    "C.base.S.k10",
+    "C.base.S.k30",
+    "C.base.peak_cpb",
+    "C.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "C0",
+     "question": "C: do 4 fixed-count shares lose anything against the original 6?"
+    }
+   ]
+  },
+  {
+   "id": "Cpct",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: shares of the top 0.1/0.3/1/3 % of cells + 2 geometry",
+   "columns": [
+    "C.base.S.p0.1",
+    "C.base.S.p0.3",
+    "C.base.S.p1",
+    "C.base.S.p3",
+    "C.base.peak_cpb",
+    "C.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Ck",
+     "question": "C: fractions of cells instead of fixed cell counts?"
+    },
+    {
+     "vs": "C0",
+     "question": "C: 4 fraction shares against the original 6?"
+    }
+   ]
+  },
+  {
+   "id": "Rk",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: shares of the top 1/3/10/30 cells + 2 geometry",
+   "columns": [
+    "R.base.S.k1",
+    "R.base.S.k3",
+    "R.base.S.k10",
+    "R.base.S.k30",
+    "R.base.peak_cpb",
+    "R.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "R0",
+     "question": "R: do 4 fixed-count shares lose anything against the original 6?"
+    }
+   ]
+  },
+  {
+   "id": "Rpct",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: shares of the top 0.1/0.3/1/3 % of cells + 2 geometry",
+   "columns": [
+    "R.base.S.p0.1",
+    "R.base.S.p0.3",
+    "R.base.S.p1",
+    "R.base.S.p3",
+    "R.base.peak_cpb",
+    "R.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rk",
+     "question": "R: fractions of cells instead of fixed cell counts?"
+    },
+    {
+     "vs": "R0",
+     "question": "R: 4 fraction shares against the original 6?"
+    }
+   ]
+  },
+  {
+   "id": "Cpeak",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: heights of the 1/3/10/30 strongest distinct peaks + 2 geometry",
+   "columns": [
+    "C.base.peak.k1",
+    "C.base.peak.k3",
+    "C.base.peak.k10",
+    "C.base.peak.k30",
+    "C.base.peak_cpb",
+    "C.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Ck",
+     "question": "C: distinct peaks instead of individual cells?"
+    }
+   ]
+  },
+  {
+   "id": "Cpatch",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: power in small disks around the 1/3/10/30 strongest peaks + 2 geometry",
+   "columns": [
+    "C.base.patch.k1",
+    "C.base.patch.k3",
+    "C.base.patch.k10",
+    "C.base.patch.k30",
+    "C.base.peak_cpb",
+    "C.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Ck",
+     "question": "C: integrated peak power instead of individual cells?"
+    },
+    {
+     "vs": "Cpeak",
+     "question": "C: integrated peak power instead of peak height?"
+    }
+   ]
+  },
+  {
+   "id": "Rpeak",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: heights of the 1/3/10/30 strongest distinct peaks + 2 geometry",
+   "columns": [
+    "R.base.peak.k1",
+    "R.base.peak.k3",
+    "R.base.peak.k10",
+    "R.base.peak.k30",
+    "R.base.peak_cpb",
+    "R.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rk",
+     "question": "R: distinct peaks instead of individual cells?"
+    }
+   ]
+  },
+  {
+   "id": "Rpatch",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: power in small disks around the 1/3/10/30 strongest peaks + 2 geometry",
+   "columns": [
+    "R.base.patch.k1",
+    "R.base.patch.k3",
+    "R.base.patch.k10",
+    "R.base.patch.k30",
+    "R.base.peak_cpb",
+    "R.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rk",
+     "question": "R: integrated peak power instead of individual cells?"
+    },
+    {
+     "vs": "Rpeak",
+     "question": "R: integrated peak power instead of peak height?"
+    }
+   ]
+  },
+  {
+   "id": "Rmask",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: original features on the PSF support only (D >= 0.001)",
+   "columns": [
+    "R.mask.S.k1",
+    "R.mask.S.k3",
+    "R.mask.S.k10",
+    "R.mask.S.k30",
+    "R.mask.S.p0.1",
+    "R.mask.S.p1",
+    "R.mask.peak_cpb",
+    "R.mask.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "R0",
+     "question": "R: does restricting to the sampled uv cells help?"
+    }
+   ]
+  },
+  {
+   "id": "Rhalf",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: on the PSF support, power divided by sqrt(PSF power)",
+   "columns": [
+    "R.half.S.k1",
+    "R.half.S.k3",
+    "R.half.S.k10",
+    "R.half.S.k30",
+    "R.half.S.p0.1",
+    "R.half.S.p1",
+    "R.half.peak_cpb",
+    "R.half.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rmask",
+     "question": "R: does partial PSF division help (same support)?"
+    }
+   ]
+  },
+  {
+   "id": "Rq",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: on the PSF support, power divided by PSF power (legacy Rq)",
+   "columns": [
+    "R.q.S.k1",
+    "R.q.S.k3",
+    "R.q.S.k10",
+    "R.q.S.k30",
+    "R.q.S.p0.1",
+    "R.q.S.p1",
+    "R.q.peak_cpb",
+    "R.q.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rmask",
+     "question": "R: does full PSF division help (same support)?"
+    },
+    {
+     "vs": "Rhalf",
+     "question": "R: full vs partial PSF division?"
+    }
+   ]
+  },
+  {
+   "id": "Rscore",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: summary T of log power on the PSF support",
+   "columns": [
+    "R.mask.Ta.k1",
+    "R.mask.Ta.k3",
+    "R.mask.Ta.k10",
+    "R.mask.Ta.k30",
+    "R.mask.Ta.p1",
+    "R.mask.Ta.peak_cpb"
+   ],
+   "compare": [
+    {
+     "vs": "Rmask",
+     "question": "R: summary of log power vs the original share features (same support)?"
+    }
+   ]
+  },
+  {
+   "id": "Rbg",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: summary T of excess over a radial background",
+   "columns": [
+    "R.mask.Tz.k1",
+    "R.mask.Tz.k3",
+    "R.mask.Tz.k10",
+    "R.mask.Tz.k30",
+    "R.mask.Tz.p1",
+    "R.mask.Tz.peak_cpb"
+   ],
+   "compare": [
+    {
+     "vs": "Rscore",
+     "question": "R: does radial background correction help (same summary)?"
+    }
+   ]
+  },
+  {
+   "id": "Rscore+H",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: Rscore plus the 8-value background profile H",
+   "columns": [
+    "R.mask.Ta.k1",
+    "R.mask.Ta.k3",
+    "R.mask.Ta.k10",
+    "R.mask.Ta.k30",
+    "R.mask.Ta.p1",
+    "R.mask.Ta.peak_cpb",
+    "R.mask.H.med0",
+    "R.mask.H.med1",
+    "R.mask.H.med2",
+    "R.mask.H.med3",
+    "R.mask.H.sc0",
+    "R.mask.H.sc1",
+    "R.mask.H.sc2",
+    "R.mask.H.sc3"
+   ],
+   "compare": [
+    {
+     "vs": "Rscore",
+     "question": "R: does the background profile H add to Rscore?"
+    }
+   ]
+  },
+  {
+   "id": "Rbg+H",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: Rbg plus the 8-value background profile H",
+   "columns": [
+    "R.mask.Tz.k1",
+    "R.mask.Tz.k3",
+    "R.mask.Tz.k10",
+    "R.mask.Tz.k30",
+    "R.mask.Tz.p1",
+    "R.mask.Tz.peak_cpb",
+    "R.mask.H.med0",
+    "R.mask.H.med1",
+    "R.mask.H.med2",
+    "R.mask.H.med3",
+    "R.mask.H.sc0",
+    "R.mask.H.sc1",
+    "R.mask.H.sc2",
+    "R.mask.H.sc3"
+   ],
+   "compare": [
+    {
+     "vs": "Rbg",
+     "question": "R: does keeping the removed background (H) help?"
+    },
+    {
+     "vs": "Rscore+H",
+     "question": "R: with H kept, does background correction help?"
+    }
+   ]
+  },
+  {
+   "id": "Cdir",
+   "stage": "A",
+   "channel": "C",
+   "change": "convolved model C: Ck plus peak angular concentration and 4th harmonic",
+   "columns": [
+    "C.base.S.k1",
+    "C.base.S.k3",
+    "C.base.S.k10",
+    "C.base.S.k30",
+    "C.base.peak_cpb",
+    "C.base.angconc",
+    "C.base.peak_angconc10",
+    "C.base.harm4"
+   ],
+   "compare": [
+    {
+     "vs": "Ck",
+     "question": "C: does extra directional structure help?"
+    }
+   ]
+  },
+  {
+   "id": "Rdir",
+   "stage": "A",
+   "channel": "R",
+   "change": "residual R: Rk plus peak angular concentration and 4th harmonic",
+   "columns": [
+    "R.base.S.k1",
+    "R.base.S.k3",
+    "R.base.S.k10",
+    "R.base.S.k30",
+    "R.base.peak_cpb",
+    "R.base.angconc",
+    "R.base.peak_angconc10",
+    "R.base.harm4"
+   ],
+   "compare": [
+    {
+     "vs": "Rk",
+     "question": "R: does extra directional structure help?"
+    }
+   ]
+  },
+  {
+   "id": "M0",
+   "stage": "A",
+   "channel": "C",
+   "change": "Raw CLEAN components instead of convolved C, original features",
+   "columns": [
+    "M.base.S.k1",
+    "M.base.S.k3",
+    "M.base.S.k10",
+    "M.base.S.k30",
+    "M.base.S.p0.1",
+    "M.base.S.p1",
+    "M.base.peak_cpb",
+    "M.base.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "C0",
+     "question": "Does restoring-beam smoothing hide useful information?"
+    }
+   ]
+  },
+  {
+   "id": "Rcontext",
+   "stage": "A",
+   "channel": "R",
+   "change": "R: Rmask plus 5 PSF/coverage descriptors",
+   "columns": [
+    "R.mask.S.k1",
+    "R.mask.S.k3",
+    "R.mask.S.k10",
+    "R.mask.S.k30",
+    "R.mask.S.p0.1",
+    "R.mask.S.p1",
+    "R.mask.peak_cpb",
+    "R.mask.angconc",
+    "R.ctx.retained_frac",
+    "R.ctx.discarded_power_frac",
+    "R.ctx.psf_eff_frac",
+    "R.ctx.psf_angconc",
+    "R.ctx.psf_mean_radius"
+   ],
+   "compare": [
+    {
+     "vs": "Rmask",
+     "question": "R: does coverage context add to the masked features?"
+    },
+    {
+     "vs": "Rq",
+     "question": "R: coverage context instead of PSF division?"
+    }
+   ]
+  },
+  {
+   "id": "Ckwin",
+   "stage": "B-int",
+   "channel": "C",
+   "change": "convolved model C: Ck after the Tukey taper",
+   "columns": [
+    "C.win.S.k1",
+    "C.win.S.k3",
+    "C.win.S.k10",
+    "C.win.S.k30",
+    "C.win.peak_cpb",
+    "C.win.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Ck",
+     "question": "C: does the taper help the top-cell shares?"
+    }
+   ]
+  },
+  {
+   "id": "Cpatchwin",
+   "stage": "B-int",
+   "channel": "C",
+   "change": "convolved model C: Cpatch after the Tukey taper",
+   "columns": [
+    "C.win.patch.k1",
+    "C.win.patch.k3",
+    "C.win.patch.k10",
+    "C.win.patch.k30",
+    "C.win.peak_cpb",
+    "C.win.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Cpatch",
+     "question": "C: does the taper help the peak-patch shares?"
+    },
+    {
+     "vs": "Ckwin",
+     "question": "C: with the taper, do peak patches beat cells?"
+    }
+   ]
+  },
+  {
+   "id": "Rkwin",
+   "stage": "B-int",
+   "channel": "R",
+   "change": "residual R: Rk after the Tukey taper",
+   "columns": [
+    "R.win.S.k1",
+    "R.win.S.k3",
+    "R.win.S.k10",
+    "R.win.S.k30",
+    "R.win.peak_cpb",
+    "R.win.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rk",
+     "question": "R: does the taper help the top-cell shares?"
+    }
+   ]
+  },
+  {
+   "id": "Rpatchwin",
+   "stage": "B-int",
+   "channel": "R",
+   "change": "residual R: Rpatch after the Tukey taper",
+   "columns": [
+    "R.win.patch.k1",
+    "R.win.patch.k3",
+    "R.win.patch.k10",
+    "R.win.patch.k30",
+    "R.win.peak_cpb",
+    "R.win.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rpatch",
+     "question": "R: does the taper help the peak-patch shares?"
+    },
+    {
+     "vs": "Rkwin",
+     "question": "R: with the taper, do peak patches beat cells?"
+    }
+   ]
+  },
+  {
+   "id": "Rqscore",
+   "stage": "B-int",
+   "channel": "R",
+   "change": "R: summary T of log PSF-divided power",
+   "columns": [
+    "R.q.Ta.k1",
+    "R.q.Ta.k3",
+    "R.q.Ta.k10",
+    "R.q.Ta.k30",
+    "R.q.Ta.p1",
+    "R.q.Ta.peak_cpb"
+   ],
+   "compare": [
+    {
+     "vs": "Rscore",
+     "question": "R: PSF division under the log-power summary?"
+    }
+   ]
+  },
+  {
+   "id": "Rqbg",
+   "stage": "B-int",
+   "channel": "R",
+   "change": "R: summary T of excess over a radial background of PSF-divided power",
+   "columns": [
+    "R.q.Tz.k1",
+    "R.q.Tz.k3",
+    "R.q.Tz.k10",
+    "R.q.Tz.k30",
+    "R.q.Tz.p1",
+    "R.q.Tz.peak_cpb"
+   ],
+   "compare": [
+    {
+     "vs": "Rbg",
+     "question": "R: PSF division under the background-corrected summary?"
+    },
+    {
+     "vs": "Rqscore",
+     "question": "R: background correction after PSF division?"
+    }
+   ]
+  },
+  {
+   "id": "Rmaskwin",
+   "stage": "B-int",
+   "channel": "R",
+   "change": "R: Rmask after the Tukey taper (same unwindowed support)",
+   "columns": [
+    "R.maskwin.S.k1",
+    "R.maskwin.S.k3",
+    "R.maskwin.S.k10",
+    "R.maskwin.S.k30",
+    "R.maskwin.S.p0.1",
+    "R.maskwin.S.p1",
+    "R.maskwin.peak_cpb",
+    "R.maskwin.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rmask",
+     "question": "R: does the taper help the masked features?"
+    }
+   ]
+  },
+  {
+   "id": "Rqwin",
+   "stage": "B-int",
+   "channel": "R",
+   "change": "R: Rq after the taper, divided by the tapered PSF power (floor 0.001)",
+   "columns": [
+    "R.qwin.S.k1",
+    "R.qwin.S.k3",
+    "R.qwin.S.k10",
+    "R.qwin.S.k30",
+    "R.qwin.S.p0.1",
+    "R.qwin.S.p1",
+    "R.qwin.peak_cpb",
+    "R.qwin.angconc"
+   ],
+   "compare": [
+    {
+     "vs": "Rq",
+     "question": "R: does the taper help the PSF-divided features?"
+    },
+    {
+     "vs": "Rmaskwin",
+     "question": "R: with the taper, does PSF division help?"
+    }
+   ]
+  }
+ ],
+ "interactions": [
+  {
+   "title": "Window x integrated peaks (C)",
+   "factors": [
+    "Tukey window",
+    "peak patches"
+   ],
+   "arms": [
+    "Ck",
+    "Ckwin",
+    "Cpatch",
+    "Cpatchwin"
+   ]
+  },
+  {
+   "title": "Window x integrated peaks (R)",
+   "factors": [
+    "Tukey window",
+    "peak patches"
+   ],
+   "arms": [
+    "Rk",
+    "Rkwin",
+    "Rpatch",
+    "Rpatchwin"
+   ]
+  },
+  {
+   "title": "PSF division x radial background (R)",
+   "factors": [
+    "radial background",
+    "PSF division"
+   ],
+   "arms": [
+    "Rscore",
+    "Rbg",
+    "Rqscore",
+    "Rqbg"
+   ]
+  },
+  {
+   "title": "Window x PSF division (R)",
+   "factors": [
+    "Tukey window",
+    "PSF division"
+   ],
+   "arms": [
+    "Rmask",
+    "Rmaskwin",
+    "Rq",
+    "Rqwin"
+   ]
+  }
+ ],
+ "combination": {
+  "max_blocks": 4,
+  "references": [
+   "B",
+   "C0+R0"
+  ]
+ },
+ "context_sets": [
+  "energy",
+  "radial",
+  "energy+radial"
+ ]
+}

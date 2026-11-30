@@ -48,6 +48,9 @@ table{border-collapse:collapse;margin:.6em 0;font-size:.88em;display:block;overf
 td,th{border-bottom:1px solid var(--line);padding:3px 8px;text-align:left;vertical-align:top} td.n{text-align:right;font-variant-numeric:tabular-nums}
 img{max-width:100%;display:block;margin:.6em 0;background:#fff;border-radius:4px} .cap{color:var(--muted);font-size:.88em}
 details{margin:.6em 0} summary{cursor:pointer;color:var(--muted)} pre{white-space:pre-wrap;font-size:.8em;background:var(--card);padding:.6em}
+table.imgs{display:table;width:100%;table-layout:fixed} table.imgs img{margin:0} table.imgs th{width:auto}
+table.imgs tr>th:first-child{width:7.5em}
+@media (max-width:640px){table.imgs{display:block;overflow-x:auto} table.imgs td{min-width:240px}}
 .bad{color:#c0392b;font-weight:600} .tag{display:inline-block;padding:0 6px;border-radius:4px;background:var(--card);font-size:.85em}
 """
 
@@ -770,6 +773,40 @@ def uvgrid_checks(run, ids):
     return out
 
 
+def canonical_images(run, ids, src):
+    """Dirty / clean / residual / PSF of each case with the repository's standard imaging plotter
+    (scripts.imaging.plot_utils.write_fits_comparison_plots), from the retained FITS; one shared scale per row."""
+    from scripts.imaging.models import BeamRegion
+    from scripts.imaging.plot_utils import shared_fits_display_limits, write_fits_comparison_plots
+    samples = [(c, f"N={c.split('-')[1]}", {k: run.root / run.records[c]["products"][k] for k in ("dirty", "clean", "residual", "psf")})
+               for c in ids]
+    out = run.assets / "canonical"
+    # A pixel percentile clips a compact source once the field grows, so dirty/clean use ±(largest clean peak);
+    # PSF ±1 (its peak); the residual keeps the plotter's shared percentile scale (deliberately amplified).
+    peak = max(float(np.nanmax(np.abs(run.load(c)["clean"]))) for c in ids) * 1e3
+    limits = dict(dirty=(-peak, peak), clean=(-peak, peak),
+                  residual=shared_fits_display_limits([x[2]["residual"] for x in samples]),
+                  psf=(-1., 1.))
+    rows, recipes = write_fits_comparison_plots(samples, out, metric_region=BeamRegion(*src["region"]),
+                                                display_limits_mjy_per_beam=limits)
+    lim = recipes["limits_mjy_per_beam"]
+    html_rows = []
+    for ch in ("dirty", "clean", "residual", "psf"):
+        cells = "".join(f"<td><a href='report_assets/canonical/{Path(r[ch]).name}'><img src='report_assets/canonical/"
+                        f"{Path(r[ch]).name}' alt='{esc(r['title'])} {ch}'></a></td>" for r in rows)
+        unit = "dimensionless (peak 1)" if ch == "psf" else "mJy/beam"
+        html_rows.append(f"<tr><th>{ch}<br><span class=cap>{lim[ch][0]:.3g} … {lim[ch][1]:.3g} {unit}</span></th>{cells}</tr>")
+    head = "".join(f"<th>{esc(r['title'])} ({run.records[r['key']]['plan']['grid']['image_grid']['field_of_view_arcsec'][0]:.0f}″ field)</th>" for r in rows)
+    return ("<h3>Images: dirty, clean, residual, PSF (standard imaging plots)</h3>"
+            "<p class=cap>Rendered by the standard imaging plotter from the retained FITS. Each panel shows its full native field, "
+            "so the 512 and 1024 images cover 2× and 4× the angular width at the same pixel size. One colour scale is shared "
+            "across the three grids for each row. Dirty and clean: ± the source peak, so the source is not clipped. PSF: ±1 (its "
+            "peak). Residual: the plotter's 99.5th-percentile scale, so the residual is shown amplified about a million times relative "
+            "to the source peak (see the limits in the row label); the residual panels mark the off-source annulus; the "
+            "ellipse is the beam. Click a panel for the full-size image.</p>"
+            f"<table class=imgs><tr><th></th>{head}</tr>{''.join(html_rows)}</table>")
+
+
 def uvgrid_report(run):
     ids = [c["id"] for c in run.plan["cases"]]
     src = run.plan["sources"]["2241+098"]
@@ -885,6 +922,8 @@ def uvgrid_report(run):
                     f"residual by at most {rmax:.1e} of the true flux: gridding changes what CLEAN sees, and CLEAN removes "
                     "the difference down to the same floor.</p><p class=cap>Dirty image and PSF differences show changed "
                     "gridding; residual differences with agreeing inputs would point to deconvolution.</p>")
+    if ok:
+        body.append(canonical_images(run, ok, src))
     body.append("<h2>4. What it means</h2>")
     if len(pts) == 3:
         e = [q[1] for q in pts]

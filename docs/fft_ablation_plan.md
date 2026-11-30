@@ -1,0 +1,229 @@
+# Fourier-feature ablations: decisions first
+
+Status: revised after code/design review, 2026-11-30. **Implemented (§8). Both audits are addressed. The §9 radial revision passes its fixed gate 22/22, including the true shortest- and longest-baseline peaks. Local smoke passed. CHPC run not launched: it needs the 3-source CASA check first.**
+
+## 1. Scope and changes from the first draft
+
+Find the best **tested** Fourier features individually, then in combination. Keep separate winners for **eC RMSE** and **joint loss J**, and distinguish a numerical winner from convincing evidence to change features.
+
+The earlier draft had avoidable confounds and cost. This revision:
+- compares peaks with the same cutoffs and feature count as their cell-based control;
+- compares radial correction with an identical summary of uncorrected values;
+- tests window/peak and normalization/background interactions even if neither change wins alone;
+- postpones broad parameter sweeps and thousands of CASA noise-image operations;
+- reuses extraction, completed configurations, and the existing loss/metric code.
+
+**Fixed protocol:** fit `runs/dataset-v2-matched-train`, evaluate/select on `runs/dataset-v2-matched-val`. Use `all22`, `xgb_mlp`, `with_dirty=True`, seeds **42/43/44**, unchanged targets, grids, weights, and early stopping. Preserve the train-only source-held-out OOF experts. Shared XGB/MLP selection uses val J; independent XGB uses each output's val loss, as now. Fit reference statistics/imputation/scaling on train only. No new outer cross-validation or test-set evaluation.
+
+All configurations use the same rows, machine/software/thread settings and tuning budget. Training-derived target scales must match across final fits. Save hashes, recipe, feature names, raw/decoded predictions, and every seed's scores. Validation selection is intentional; bootstrap intervals do not remove selection optimism. Never overwrite the original datasets/reports.
+
+## 2. Stage A: individual versions — 29 configurations
+
+Every entry below means **all22 + the indicated Fourier block**, except B=all22 alone. C is the convolved CLEAN model; R is residual. `X` means run once for C and once for R. All original recipes use power, no image window, and independent non-DC cells. Reuse identical configurations; the counts below include their controls exactly once.
+
+| IDs (count) | Change and exact comparator | Decision supported |
+|---|---|---|
+| B, C0, R0, C0+R0 (4) | No Fourier features; original C only; original R only; original pair | Which channel helps, and do they complement each other? |
+| Xconc, Xgeom (4) | Six original concentration features alone; two original geometry features alone; compare with X0 | Does concentration, geometry, or their combination help? |
+| Xwin (2) | Tukey alpha=0.25 instead of no window; otherwise X0 | Does mild edge tapering help? |
+| Xk, Xpct (4) | Four fixed shares at 1/3/10/30 cells versus four shares at 0.1/0.3/1/3%; retain the same two geometry features | Fixed counts versus fractions, without changing feature count; compare both with original six-share X0 too |
+| Xpeak, Xpatch (4) | Replace Xk's four cell shares with four distinct-peak-height shares or peak-neighborhood shares; retain Xk geometry | Separate structures versus individual cells; peak height versus integrated peak power |
+| Rmask, Rhalf, Rq (3) | Same PSF mask at 0.001; rank raw power, partially divided power, fully divided power | Rmask vs R0 isolates masking. Rhalf/Rq vs Rmask isolates division. |
+| Rscore, Rbg, Rscore+H, Rbg+H (4) | Same mask and six-value summary, applied to raw log power or radial excess; repeat both with background profile H | Does radial correction help, and does preserving the removed background help? |
+| Xdir (2) | Add peak-only angular concentration and all-cell fourth harmonic to Xk | Does additional directional structure help? This tests the two-feature bundle. |
+| M0 (1) | Raw CLEAN components instead of convolved C; otherwise C0 | Does restoring-beam smoothing hide useful information? |
+| Rcontext (1) | Rmask plus five PSF/support descriptors | Is supplying coverage context better than dividing by PSF? |
+
+**Do not reject a channel using control/corrupted AUROC or one selected image.** Every core configuration receives the same three-seed downstream evaluation. Cheap synthetic checks establish correctness, not predictive usefulness.
+
+### Definitions needed for matched comparisons
+
+- **Legacy features:** preserve `scripts/features/fourier.py` exactly for C0/R0. Keep `s`, FITS geometry and support loading. Existing share features use log-share/control z; that pooled affine transform is not a separate ablation. New non-share features are used directly, with ordinary model preprocessing.
+- **Window:** `W*(x-sum(W*x)/sum(W))`, with a separable Tukey window. Window the PSF too for windowed normalization tests, without subtracting its mean. Use the same W in both arms of a comparison. This is image tapering, not CASA uv tapering.
+- **PSF correction:** `D=P_PSF/max(P_PSF)` on independent non-DC cells; support `D>=0.001`. Ranking weights `P_R/D^alpha`, alpha=0/0.5/1. Normalize weights to sum one. Rq is PSF normalization, not demonstrated noise whitening.
+- **Peaks:** find 3x3 local maxima on the full plane, collapse plateaus deterministically, merge conjugate partners, and suppress peaks within 3 Fourier pixels of a stronger peak (distance modulo conjugacy). Rank by peak height. For Xpatch integrate radius-1-pixel disks clipped to support, counting each pixel/conjugate pair once. Use the same top 1/3/10/30 cutoffs and whole-support power denominator as Xk. If fewer peaks exist, use all available peaks; zero-power input is missing. Keep peak counts as diagnostics, not additional inputs. Retain Xk's original two geometry features so only the concentration definition changes.
+- **Direction bundle:** angular concentration `abs(sum(P*exp(2i*theta)))/sum(P)` over the top 10 distinct peaks; fourth harmonic with `4i*theta` over all eligible cells. Coordinates/weights match Xk. If this bundle wins, the conditional follow-up below separates its two contributions.
+- **Radial reference:** use Rmask support and `a=log10(max(P/sum(P),1e-12))`. Use the local radial fit and detrended scatter specified in §9; the original four-band estimator with constant endpoints is superseded. Keep `z=(a-background)/max(scatter,0.05)` in dex and eight H descriptors. Report fit coverage, floor use and missing counts.
+- **Matched radial summaries:** T(v) = mean of the largest 1/3/10/30 values, mean of the top 1%, and frequency of the largest value. Rscore=T(a); Rbg=T(z). Do not clip z to positive values or change T between arms. H is estimated from that case without labels. This adapts GRIDflag's local-background idea, not its unavailable within-cell visibility statistics.
+- **Coverage descriptors:** retained-cell fraction, discarded residual-power fraction, PSF effective-cell fraction `1/(N*sum(p^2))`, PSF angular concentration, and PSF power-weighted mean radius. Compare with Rmask, not only with B.
+- **Numerics:** invalid PSF maximum/zero total power gives missing features; never divide by zero or remove rows. Preserve undefined reference-z handling, record tiny control MADs and denominator quantiles, and distinguish missing from physical zero. Use identical training-control references when comparing backends; fit recipe-specific references only on train for ML.
+
+## 3. Stage B: targeted interactions, then feature combinations
+
+**First complete these three small factorial comparisons, regardless of individual rankings.** They test plausible interactions the original winner-only search could miss. Four arms per comparison separate each main effect from the combined effect.
+
+| Comparison | Four arms | New configurations beyond Stage A |
+|---|---|---:|
+| Window × integrated peaks, separately C/R | Xk, Xk+window, Xpatch, Xpatch+window | 4 |
+| PSF division × radial background, R | T(a), T(z), T(a_q), T(z_q), same support and summary | 2 |
+| Window × PSF division, R | Rmask, Rq, windowed Rmask, windowed Rq | 2 |
+
+For the second row, `a_q` is log normalized Rq power and `z_q` uses its fitted radial background; omit H from all four arms. For the third, use one fixed unwindowed PSF mask for all four arms to isolate division/window effects; recompute the denominator from the windowed PSF with floor 0.001 of its independent-cell maximum. Report floor activation. Each new arm also appears in the individual-version leaderboard. No further automatic Cartesian product of recipe switches.
+
+**Then combine feature blocks:** from Stage A/B, retain the lowest-eC and lowest-J block for each channel (at most four distinct blocks). M0 belongs to C. Fit all22 + every nonempty subset: at most 15 subsets, of which the selected singles already exist, so **at most 11 new configurations**. This permits C+R and two complementary representations of the same channel. Keep B and original C0+R0 as references even if not shortlisted. Save explicit feature provenance; deduplicate by definition, not merely correlated values. Refit experts for changed inputs.
+
+For each combined winner, compare with its already-tested leave-one-block-out subsets. This shows whether a block adds value in context; standalone rank alone cannot establish that. Do not claim exhaustive global optimization beyond these candidates.
+
+**Finally check the existing image blocks:** for each distinct eC/J-winning Fourier set F (at most two), compare F added to each of `all22+energy`, `all22+radial`, `all22+energy+radial` against the matching no-FFT baseline. At most **9 new configurations**. Rank all tested final configurations, including the no-FFT alternatives; Fourier features are not required to win.
+
+**Core ceiling: 29 + 8 + 11 + 9 = 57 configurations, 171 MLP fits**, usually fewer after reuse. Each configuration also has the existing XGB grid/OOF work; the three seeds vary the MLP only. Time the baseline fitting and one-source extraction, then publish estimated wall time before the full batch. Cache shared transforms/extraction and verified completed fits. Avoid a one-seed screening stage: apparent differences could just be initialization.
+
+## 4. What evidence is enough to choose?
+
+Report both numerical winners, then a recommendation for each objective. Use these predeclared planning defaults (freeze before fitting):
+
+- **Practical improvement:** at least 1% relative reduction in eC RMSE or J against the matched comparator. Also give absolute deltas, so the threshold is transparent.
+- **Supported improvement:** practical improvement plus a paired 95% source-bootstrap interval for that metric's relative change entirely below zero. For an unqualified recommendation, the other leading metric's interval must exclude deterioration above 1%. Otherwise label the eC/J tradeoff or unresolved risk explicitly.
+- **Equivalent for this decision:** paired intervals for both eC and J lie entirely within +/-1%. Prefer the simpler/smaller feature set. Exact ties use feature count, then recipe ID.
+- **Inconclusive:** intervals permit meaningful improvement and deterioration. Keep the simpler incumbent for use; retain the candidate's numerical rank without calling it a proven gain. More seeds on the same 21 validation sources do not settle source-generalization uncertainty.
+
+Show eC<0.1 and eC>1 slices, all other targets, and per-source changes beside the recommendation; flag significant slice regressions. For finalists, recompute ranking with each validation source omitted (no refitting) and report how often it changes. A gain driven by one source is weaker evidence. These intervals and stability checks describe this validation set, not independent confirmation after searching many versions.
+
+## 5. Reporting: eC and J lead every leaderboard
+
+One HTML report and CSV/JSON, with individual versions, interactions, block combinations, and final image-block checks. Every row: recipe ID, plain-language change, comparator, channels, feature count, **eC RMSE, J**, both ranks, mean over seeds, seed range, and deltas. Never rank by ensemble predictions while displaying mean per-seed scores.
+
+`ml.multitask.raw_losses` already saves:
+
+`J = L_d_scaled + L_y_scaled + L_b + L_p_scaled + L_eD_scaled`
+
+`L_y_scaled` is eC's scaled MSE; `L_b` is presence BCE. The d, p and presence terms each average three outputs. J is a loss over **11 predictions**, not another predicted target. Preserve all weights and training scales. The present image-feature report omits J and dirty targets despite saving them: fix reporting rather than defining a new objective.
+
+| Outputs | Metrics for every configuration |
+|---|---|
+| eC | RMSE, MAE, R²; RMSE for eC<0.1 and eC>1 |
+| J | Total and all five component losses |
+| d_amp, d_phase, d_noise | RMSE, MAE, R² overall/active; absent-row RMSE |
+| presence_amp, presence_phase, presence_noise | BCE, AUROC, average precision, Brier, precision/recall/F1 at 0.5 |
+| dirty_amp, dirty_phase, dirty_noise (p) | RMSE, MAE, R² overall/active; absent-row RMSE |
+| eD | RMSE, MAE, R² |
+
+Reuse `task_metrics` and save complete per-seed metrics. Bootstrap only decision metrics eC RMSE/J and the eC slices, using 1,000 identical source resamples for compared models. Use cached per-row squared errors and raw-logit losses; verify their means reproduce `raw_losses` exactly, including o/pi weighting. Do not recompute scales per resample. This avoids unnecessary per-target bootstrap work. Undefined scores retain counts and display as missing. Matched controls, B, original C0+R0, and simpler finalist alternatives are explicit comparators.
+
+## 6. Checks and implementation
+
+**Keep the requested CASA–NumPy prerequisite small and finite.** Use `ia.fft()`, not MS-prediction `ft()`. Check six synthetic fixtures covering centred/displaced points, on/off-grid fringes, noise, and zero/masked input; distribute windowed and rotated/non-square geometry across these fixtures, not a Cartesian product. Add C/R/PSF for one control and one corrupted case from three training sources (18 real planes).
+
+Feed identical preprocessed pixels/precision to both backends. Fix a documented adapter for axis order, normalization, shifts and reference-pixel phase using synthetic fixtures. Then compare complex transforms, normalized power, coordinates and final features, with identical downstream code/reference statistics. Ignore phase at negligible amplitudes; handle tied maxima and support-threshold ties explicitly. Choose precision-appropriate absolute/relative tolerances before inspecting real-plane differences. Save errors/versions/pass-fail; resolve material discrepancies before ML. If equivalent, keep NumPy and do not train separate backend models. Run on CHPC if CASA is unavailable locally.
+
+Add only tests that protect a scientific decision: legacy equality; peak conjugacy/neighborhood counting; synthetic radial envelope with injected peaks; zero/near-zero denominators; fixed-mask comparisons; aligned rows; J/bootstrap equality; and manifest deduplication. One-source extraction smoke does not estimate model performance. Reuse existing energy/radial/FFT tests.
+
+Implementation: add explicit recipe definitions in `config/fft_ablations.json`, extraction in `scripts/features/fourier_variants.py` / `extract_fourier_variants.py`, and a small `ml/fft_ablation.py` orchestrator reusing `image_feature_experiment.fit_set`. Preserve legacy `fourier.py`. Add `scripts/check_fourier_backends.py`. Store separate feature tables and outputs under `runs/fft-ablations-v1/` and `ml/runs/fft-ablations-v1/`; check dataset/recipe/code hashes on resume. Skip configurations whose complete train/val input matrices are exactly identical, recording the alias. High correlation alone is not enough to skip a fit. No generic optimization framework or interactive app is needed.
+
+## 7. Conditional follow-ups — not part of the core batch
+
+| Follow-up | When worth doing | Smallest useful comparison |
+|---|---|---|
+| PSF thresholds 0.0001 and 0.01 | Full/partial division shows a practical benefit or diagnostics show threshold sensitivity | Chosen exponent and raw R on identical masks at each threshold: four added configurations |
+| Hann window | Tukey shows practical benefit and edge leakage remains in training diagnostics | Hann versus Tukey on the affected recipe/channel only |
+| Direction-bundle breakdown | Xdir improves over Xk | Drop each of its two added descriptors separately, two fits per qualifying channel |
+| Magnitude vs power / effective-cell count | Core results leave a concrete concentration problem: e.g. unstable strongest-cell domination | One predeclared alternative versus its matched recipe; no large cutoff sweep |
+| True Briggs/noise normalization | PSF/context results or training controls show unresolved coverage-dependent noise structure, and actual weights/flags/gridding are available | First pilot at three observations: 8 noise realizations through the fixed linear operator, with a second independent batch to assess stability. Only then budget wider extraction and compare raw versus noise-normalized R on identical support. |
+
+Do not automatically launch the former 32-realization-per-observation/window campaign. A PSF is not a noise-variance map; a linear dirty-noise map is not automatically the post-CLEAN residual noise distribution. The pilot must demonstrate a stable, relevant expected-noise shape, using nominal assumptions rather than injected corruption labels. No reimaging/CLEAN parameter sweep is needed for the image-feature core. Pairwise peak separations and further harmonics remain deferred until simpler geometry shows useful signal.
+
+Sources: [existing plan](image_features_plan.md), [GRIDflag §2.1](https://arxiv.org/pdf/1711.00128#page=3), [CASA imaging weights](https://casadocs.readthedocs.io/en/stable/notebooks/synthesis_imaging.html). The paper motivates radius-dependent backgrounds; the image-FFT adaptation and its benefit are hypotheses tested here.
+
+## 8. Implementation and run (2026-11-30)
+
+| File | Role |
+|---|---|
+| `config/fft_ablations.json` | The 29 Stage A + 8 interaction configurations: exact columns, plain-language change, matched comparator(s) and the question each comparison answers; the four 2x2 interactions; margin, bootstrap, seeds. |
+| `scripts/features/fourier_variants.py` | All variants per case (`<channel>.<variant>.<key>`, 439 columns): C/R/M `base`, C/R `win`, R `mask`/`half`/`q`/`maskwin`/`qwin`, coverage descriptors, diagnostics. `base` and `q` equal legacy `fourier.py` bit for bit (checked per case during extraction). |
+| `scripts/features/extract_fourier_variants.py` | One table per split (+ `<table>.json` diagnostics), hash-tied to `<split>.npz`, `plan.json` and the feature code. |
+| `scripts/check_fourier_backends.py` | CASA `ia.fft` vs NumPy (§6): transforms, coordinates, variant features **and the §9 radial features**. |
+| `scripts/check_radial_reference.py` | The fixed §9 correctness gate (22 synthetic checks), a reported 20-seed boundary-sensitivity diagnostic, and the old-vs-new diagnostic plot. |
+| `ml/fft_ablation.py` | Runs stages A, B-int, B-comb (automatic block selection), C; resumable; aliases byte-identical input matrices. |
+| `ml/fft_ablation_report.py` | `report.html`, `summary.json`, `leaderboard.csv`, `comparisons.csv`, `all_metrics.csv`. |
+| `tests/test_fft_ablation.py` | §6/§9 decision tests (17). |
+
+Commands (CHPC; each writes a fresh path and refuses to overwrite):
+
+```
+bin/run casa scripts/check_fourier_backends.py --run runs/dataset-v2-matched-train --sources 3 --output runs/fft-ablations-v1/backend_check.json
+bin/run ml python -m scripts.check_radial_reference --output runs/fft-ablations-v1/radial_check.json
+bin/submit ml-cpu python -m scripts.features.extract_fourier_variants --run runs/dataset-v2-matched-train --output runs/fft-ablations-v1/train.npz --jobs 8
+bin/submit ml-cpu python -m scripts.features.extract_fourier_variants --run runs/dataset-v2-matched-val --output runs/fft-ablations-v1/val.npz --jobs 8
+bin/submit ml-cpu python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --jobs 8
+# after an interruption: rerun the same command (completed configurations are reused); report only: add --report-only
+```
+
+**Gate (checked before any fitting; `--report-only` is not gated).** The runner refuses to start unless all of the following hold:
+- `backend_check.json` exists, passed, and used ≥ 3 real training sources. `--allow-incomplete-backend-check` accepts fewer sources, for local smoke only.
+- `radial_check.json` passed for exactly the `fourier_variants.py` the tables were extracted with.
+- `runs/image-features-v2/{train,val}.npz` exist (needed for stage C).
+
+Tables must carry feature version 2. Expected cost: extraction about 0.8 s/case/process (about 20 min for train+val at 8 jobs); about 1 min per configuration (the image-feature runs took 45–70 s), so at most about 1 h for 57 configurations. The runner prints the measured mean time and remaining estimate after every fit.
+
+Implementation decisions and deviations:
+- **Report:** opens with an answer box per objective (eC, J). Each box gives the best configuration over **every** complete configuration (all22 only, every Fourier set, and the final energy/radial sets), its improvement vs all22 (eC RMSE on all rows and on eC > 1, plus J), stability under single-source omission, the recommendation, and the best Fourier-only set.
+  - **Recommendation rule (§4):** the winner is used only if it is "better" than every simpler *reference* (B, C0+R0, energy, radial, energy+radial). Otherwise the simplest reference it does not beat is kept. A simpler configuration of any kind replaces the winner only if it is "same" on both eC and J.
+  - **The incumbent C0+R0 is always a comparator, whatever its input count.** The recommended configuration is reported against it on eC and J. If either metric is "worse" or may worsen by more than 1%, the recommendation leads with a "⚠ Trade-off against C0+R0" flag.
+  - **Leaderboard columns:** eC RMSE (all), its improvement vs all22, eC RMSE (eC > 1), its improvement vs all22, J and its improvement vs all22. Improvement is positive when better and comes with a 95% interval and a verdict. The CSV keeps signed change (`*_rel_vs_B`, negative = better).
+  - **All outputs** are reported for every configuration, in the report and in `all_metrics.csv`, following the §5 table: including the eC < 0.1 / eC > 1 RMSE slices, and active-row MAE for dirty_amp/phase/noise. Then one table of every controlled comparison with a plain answer (Yes / No difference / Worse / Trade-off / Inconclusive, §4 rules), the leaderboard with a forest plot against B, the 2x2 interaction grids, combinations with leave-one-block-out, the image-block check, finalist slices, all outputs, per-source changes and checks.
+- **Peaks:** a cell is a peak if it is >= its 8 neighbours (periodic) on the support-clipped plane read from each cell's Hermitian representative (exactly symmetric). Plateaus are labelled with periodic 8-connectivity and represented by their smallest canonical index, so a plateau crossing the plane edge and its conjugate image count as one peak. Suppression stamps radius-3 disks around each accepted peak and its conjugate (periodic), which is equivalent to the distance rule.
+- **Radial reference:** replaced by the §9 estimator (see "§9 implementation" below). The old four-band code survives only in the gate script, for the comparison plot.
+- **Window × PSF division:** the windowed denominator is floored at 0.001 of its own independent-cell maximum, on the fixed unwindowed support; the number of floored cells is a diagnostic.
+- **Shares:** `S.*`, `peak.k*` and `patch.k*` enter as the training-control z of the log share; everything else (geometry, T, H, coverage) enters directly. Windowed arms use windowed geometry, so the window is the only change within each 2x2.
+- **Reuse:** a fit is reused only if its key matches all of: the definition, the seeds, the dataset npz, the feature code, `ml/multitask.py`, the source of `image_feature_experiment.fit_set`, and **the hash of the freshly built input matrices**. A corrected feature value therefore refuses the old folder instead of reusing it.
+  - "Complete" means `config.json` is marked complete and every seed has its `results.json` and prediction file.
+  - The registry is rebuilt on every run, in stage order. Aliases (byte-identical matrices) only point to fits completed in that run, so a partial `--report-only` never references missing predictions.
+- **CASA backend:** `ia.fft` = `fftshift(fft2(ifftshift(x)))`, unnormalized, phase origin at pixel n//2. It works from single-precision pixels even for a double image, so both backends receive the same float32-rounded pixels. Local result: 12/12 pass (6 synthetic + 6 real planes of 0449+113), power agreement 1e-15, features 6e-13. Keys that depend on which cell ranks first are reported, not tested, when the top cells tie exactly; that happens only for synthetic flat spectra. A rotated WCS cannot be represented on CASA's UV axes, so its coordinates are reported only.
+- **Local smoke** (1-source dataset split into 5 fake sources, placeholder CLEAN2 columns, in memory only): every stage, resume and the report ran. Its scores mean nothing. With one control, every share z is NaN, and the alias check correctly merged the resulting identical matrices.
+
+## 9. Fix the radial correction before evaluating it
+
+**Question:** does removing a smooth radial background make localized excess more informative for eC/J? The old estimator cannot answer this cleanly: on a smooth 256² `P ∝ r^-2` spectrum it produced `max(z)=7.79`, which still outranked an outer peak amplified 100-fold.
+
+**Connection to the paper:** [GRIDflag §2.1](https://arxiv.org/pdf/1711.00128#page=3) estimates a smoothed background and local scatter from binned residual visibilities, allowing for radial variation and excluding contaminated bins. Annulus widths balance radial resolution and sufficient samples. Our image-FFT log-power estimator is an adaptation; the four fixed log-radius bands and constant endpoint extrapolation were our choices, not prescriptions from the paper.
+
+### Replacement definition
+
+1. **Fit the radial slope locally.** Keep the existing PSF support, independent cells, log power `a` and log radius `t=log10(r)`. Use robust local-linear fits `a ≈ b0 + b1*(t-t0)` on 32 equally spaced anchors spanning the supported t range, including both endpoints. Start with the 64 nearest cells in t (include distance ties); expand as needed for at least 32 retained cells at three distinct radii. Use the same deterministic neighbourhood rule for raw and PSF-divided power. Freeze the robust-fit settings on the checks below before any ML selection.
+2. **Measure scatter after detrending.** Reject large positive residuals relative to the local fit, refit, and estimate `1.4826*MAD` from the detrended residuals. Use two rejection/refit rounds with threshold `median(residual) + 3*max(1.4826*MAD, 0.05)` dex. Retain the 0.05-dex denominator floor. This keeps the smooth radial slope out of the noise estimate.
+3. **Cover the boundaries with data.** At the first/last radius, use a one-sided local fit supported by nearby cells. Interpolate fitted background/scatter between adjacent supported anchors only; never bridge an invalid anchor or extend a distant anchor as a constant. If adequate local data cannot support an endpoint or interval, mark it unsupported and report its extent. Do not routinely discard short baselines to make the test pass.
+4. **Keep the comparison matched.** Define one common valid-cell intersection from the raw and PSF-divided profiles for every radial arm: Rscore, Rbg, both +H versions, Rqscore and Rqbg. Calculate each T on those same cells, report their fraction of the original support, and retain all dataset rows. Sample the fitted background and detrended scatter at the four original log-band centres for H (eight fixed positions; missing where unsupported). Use the same H in each corresponding raw/corrected pair. A wholly unsupported profile gives missing features, not zero excess.
+
+### Small correctness gate — no model training
+
+| Fixture | Required evidence |
+|---|---|
+| Flat and smooth power-law spectra (`P ∝ r^0, r^-2, r^-4`) on the existing synthetic grid | `max(abs(z)) < 1e-3` across the supported range, including the lowest/highest radii; no manufactured endpoint peak. |
+| Smooth curved envelope, with and without fixed-seed scatter | Plot background and radial residual medians. Require `abs(median(z)) < 1` in each populated diagnostic annulus; a systematic inner/outer excess fails the check. |
+| Hermitian peak pairs added at low, middle and high radii | Test 10× and 100× local background, not only 1000×. Each injected pair must give the largest excess at its true radius and exceed its corresponding no-peak maximum. |
+| Sparse/holed support and constant/zero input | Unsupported regions stay missing, denominators remain finite, and compared arms have identical scored-cell masks. Zero total power remains missing as before. |
+
+Keep these fixtures and thresholds fixed while correcting the estimator. If it fails, revise the fit using synthetic/training diagnostics before the ML batch; do not weaken the checks based on validation performance. Save one compact diagnostic plot showing the old failure and the replacement on the same inputs.
+
+**Implementation and cost:** update `fourier_variants.radial_reference`, the matched Ta/Tz/H summaries, recipe columns if renamed, and the radial tests. Cache each case's required raw/divided profiles. Version and re-extract the feature tables; verify the corrected input hashes before reusing any fit. Replace the old radial recipes in the existing batch—no extra model sweep and no change to the 57-configuration ceiling. The remaining implementation bugs from the audit must also be fixed before launching the batch.
+
+### §9 implementation (2026-11-30)
+
+- **Code:** `fourier_variants.radial_pair` computes the R.mask and R.q profiles jointly. Ta/Tz are calculated on the cells valid in both profiles (`rad.valid_frac` records that share of the support), and H holds background and scatter sampled at the four original band centres. Recipe column names are unchanged. Radial keys exist only for R.mask and R.q; the other variants no longer carry them. Feature version 2.
+- **Frozen settings** (updated after the second audit):
+  - 32 anchors spanning the supported t range, endpoints included.
+  - 64 nearest cells in t (distance ties included), doubled up to 256 until at least 32 cells at 3 or more distinct radii remain after rejection.
+  - 2 rejection/refit rounds. A fitted cell is rejected if its **leave-one-out residual** `e_i/(1−h_i)` (`h_i` = weighted hat value; exact for weighted least squares) exceeds `median + 3·max(1.4826·MAD, 0.05)` of the ordinary residuals. Scatter = 1.4826·MAD of the detrended residuals; 0.05-dex floor in z.
+  - An anchor is unsupported if no cell lies within one anchor spacing (a hole) or its fit fails. Interpolation runs only between adjacent supported anchors.
+- **One revision after the gate failed once (the fit changed, not the threshold):** the first version (unweighted local-linear) failed the noiseless curved envelope, with median z −1.02 in the innermost annulus. At low radius the 64 nearest cells span about 0.8 dex in t. The fit now uses tricube distance weights (standard LOESS). Gate: 16/16.
+- **One restated check:** the holed-support check first required that no anchor inside the hole interval be supported. An anchor within one spacing of the hole edge is a legitimate one-sided boundary fit (step 3). The check now requires that no anchor farther than one spacing from data be supported, that no interpolation interval span the hole, and that cells away from the hole be supported.
+- **Diagnostic plot:** `radial_check.png`. On smooth r⁻², the old estimator reaches max z 8.05; the new one reaches 9e-14.
+- **Real planes** (0449+113, 85 cases): 1576 support cells; exactly 1 of 32 anchors unsupported. At low radius the support has discrete-radius gaps of up to 0.15 dex, more than twice the 0.059-dex anchor spacing. No cell is lost (`rad.valid_frac` = 1). `H.med0/H.sc0` are missing because band centre 0 falls in that gap.
+- **Second audit, boundary fix:**
+  - The previous "low-radius" fixture sat at 7.5× the minimum radius. A ×10 peak at the actual minimum radius scored 3.26 against a no-peak maximum of 5.31: the one-sided endpoint fit absorbed it (background +0.32 dex, scatter inflated).
+  - Fixtures at the actual minimum and maximum radius (×10, ×100) are now part of the fixed gate. A knee envelope (log-log slope −1 → −3) was added as a second smooth-background fixture, so a refinement cannot be tuned to the quadratic one.
+  - Leave-one-out rejection lifts the minimum-radius ×10 score to 8.04; all smooth checks are unchanged. **Gate: 22/22.**
+- **Reported boundary limitation** (in the gate JSON and the report; not pass/fail). Over 20 further seeds, ×10 detection by the estimator vs an oracle with the true background:
+
+  | Envelope | Minimum radius | Second | Median | Maximum radius |
+  |---|---|---|---|---|
+  | curved | 13 vs 20 | 15 vs 20 | 17 vs 19 | 11 vs 15 |
+  | knee | 16 vs 20 | 18 vs 20 | 17 vs 19 | 11 vs 15 |
+
+  The remaining gap is extrapolation bias and variance where cells are fewest. With the local-linear fit, the minimum-radius background is biased by about +0.12 dex on the quadratic envelope.
+- **Alternatives tested and not adopted:**
+  - local-quadratic fits (k = 64/128)
+  - a smaller neighbourhood (k = 32)
+  - a global quadratic or cubic trend plus local-linear on the residuals
+
+  None improves the boundary on both envelopes. The global-trend variant helps the quadratic envelope only because it matches that shape, and is worse on the knee.
