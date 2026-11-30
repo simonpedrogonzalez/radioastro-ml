@@ -54,6 +54,14 @@ DIMENSIONS = (("result", "Pipeline Result", RESULTS), ("recovery", "Recovery", R
               ("application", "Run", ("applied", "blocked")))
 NAMED_REASONS = ("low_initial_snr", "solution_lowers_snr")     # always shown; other reasons only when present
 FILTER_KEYS = ("run", "config", "group", "subgroup", "result", "recovery", "image", "application", "reason")
+# [USER] 2026-11-18 (Week 12, Tanmoy TODO 1): extra eC before/after scatter per summary row, colored by Run outcome
+# (blocked split by reason) and by injected corruption kind, to check where blocked cases fall.
+RUN_OUTCOMES = ("applied",) + tuple(f"blocked:{r}" for r in BLOCKED_REASONS)
+NAMES.update({f"blocked:{r}": f"Blocked — {NAMES[r]}" for r in BLOCKED_REASONS}, control="none (control)")
+COLORS_RUN = {"applied": BLUE, "blocked:low_initial_snr": AMBER, "blocked:solution_lowers_snr": VERMILION,
+              "blocked:empty_model": PURPLE, "blocked:other": "#000000", "blocked:reason_unknown": "#56B4E9"}
+COLORS_CORRUPTION = {"control": "#000000", "amp": BLUE, "phase": VERMILION, "noise": "#999999", "amp+phase": PURPLE,
+                     "amp+noise": "#56B4E9", "phase+noise": AMBER, "amp+phase+noise": TEAL}
 name = lambda k: NAMES.get(k, k)
 
 
@@ -319,7 +327,15 @@ def progress_png(st, path, ylim):
     plt.close(fig)
 
 
-EC_FIELDS = ("id", "result", "recovery", "eC_before", "eC_after")
+EC_FIELDS = ("id", "result", "recovery", "eC_before", "eC_after", "corruption")
+EC_PANELS = (("result", "by Pipeline Result", RESULTS, COLORS), ("recovery", "by Recovery", RECOVERY, COLORS))
+EC_PANELS_RUN = (("run_outcome", "by Run", RUN_OUTCOMES, COLORS_RUN),
+                 ("corruption", "by corruption", tuple(CORRUPTIONS.values()), COLORS_CORRUPTION))
+
+
+def run_outcome(c):
+    """Run category of a case: applied, blocked:<reason>, or the accounting state."""
+    return f"blocked:{c.get('blocked_reason')}" if c["application"] == "blocked" else c["application"]
 
 
 def finite(x):
@@ -328,7 +344,8 @@ def finite(x):
 
 def ec_stats(cases):
     """Cases with finite measured eC before and after (any group), for the before/after scatter."""
-    points = [{k: c.get(k) for k in EC_FIELDS} for c in cases if finite(c.get("eC_before")) and finite(c.get("eC_after"))]
+    points = [{**{k: c.get(k) for k in EC_FIELDS}, "run_outcome": run_outcome(c)}
+              for c in cases if finite(c.get("eC_before")) and finite(c.get("eC_after"))]
     return dict(points=points, total=len(cases), plotted=len(points))
 
 
@@ -338,9 +355,10 @@ def ec_range(summaries):
     return min(values + [.1]) / 1.3, max(values + [1.]) * 1.3
 
 
-def ec_png(st, path, lim, tol=TOL_CHANGE):
-    """eC before (x) vs after (y) on log axes, panels colored by Pipeline Result and by Recovery. y = x and the
-    +-tol band (absolute, so it widens toward small eC on log axes). Larger categories are drawn first."""
+def ec_png(st, path, lim, tol=TOL_CHANGE, panels=EC_PANELS):
+    """eC before (x) vs after (y) on log axes, one panel per (key, title, categories, colors) of panels (default by
+    Pipeline Result and by Recovery). y = x and the +-tol band (absolute, so it widens toward small eC on log axes).
+    Larger categories are drawn first."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -348,8 +366,7 @@ def ec_png(st, path, lim, tol=TOL_CHANGE):
     points = st["points"]
     fig, axes = plt.subplots(1, 2, figsize=(7.6, 4.1), dpi=110, sharex=True, sharey=True, layout="constrained")
     grid = np.geomspace(*lim, 400)
-    for ax, (dim, title, cats) in zip(axes, (("result", "by Pipeline Result", RESULTS),
-                                             ("recovery", "by Recovery", RECOVERY))):
+    for ax, (dim, title, cats, colors) in zip(axes, panels):
         ax.plot(grid, grid, color="#222", lw=.9, zorder=1)
         for sign in (-1, 1):
             band = grid + sign * tol
@@ -359,8 +376,8 @@ def ec_png(st, path, lim, tol=TOL_CHANGE):
             x = [p["eC_before"] for p in pts]
             y = [p["eC_after"] for p in pts]
             label = f"{name(k)} ({len(pts)})"
-            if k in cats and k in COLORS:
-                ax.scatter(x, y, s=8, color=COLORS[k], alpha=.55, lw=0, zorder=2, label=label)
+            if k in cats and k in colors:
+                ax.scatter(x, y, s=8, color=colors[k], alpha=.55, lw=0, zorder=2, label=label)
             else:                                                            # accounting state: hollow
                 ax.scatter(x, y, s=10, facecolors="none", edgecolors="#444", lw=.6, zorder=2, label=label)
         ax.set_xscale("log")
@@ -383,12 +400,12 @@ def ec_png(st, path, lim, tol=TOL_CHANGE):
     plt.close(fig)
 
 
-def ec_cell(st, img):
+def ec_cell(st, img, what="eC before vs after"):
     head = f"<small>plotted {st['plotted']} / {st['total']} (finite eC before and after)</small>"
     if not st["plotted"]:
         return f"<td class=progress>{head}<br><i>No case with measured eC before and after</i></td>"
     return (f"<td class=progress>{head}<br><a href='{htmllib.escape(img)}'><img class=prog "
-            f"src='{htmllib.escape(img)}' alt='eC before vs after, {st['plotted']} cases'></a></td>")
+            f"src='{htmllib.escape(img)}' alt='{what}, {st['plotted']} cases'></a></td>")
 
 
 def progress_cell(st, img):
@@ -520,6 +537,11 @@ def glossary(eps_rms, eps_snr):
          f"line y = x (unchanged); dashed lines y = x ± {t} (inside the band: Similar; the band is absolute, so it looks "
          "wider at small eC on the log axes). Below the band = eC reduced, above = worse. Same square log axis in "
          "every row; larger categories drawn first."),
+        ("eC before vs after (by Run, by corruption)", "plot per summary row",
+         "the same points and axes, colored by Run outcome (Applied blue; Blocked split by reason: Low Initial SNR "
+         "amber, Solution Lowers SNR vermilion, Empty Model/Mask purple, Other black, Reason unknown light blue) and by "
+         "injected corruption kind (none, amp, phase, noise and their combinations; noise = extra Gaussian thermal "
+         "noise). Shows where blocked cases and each corruption kind fall relative to y = x."),
         ("Image", "RMS, SNR",
          "restored CLEAN images on fixed regions of the reference geometry: RMS = standard deviation over the off-source "
          "annulus (Jy/beam), SNR = (peak in the true-source ellipse − annulus mean) / RMS; same units/beam/geometry required."),
@@ -575,6 +597,7 @@ def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, e
     ylim, eclim = progress_range(summaries), ec_range(summaries)
     (output / "images").mkdir(parents=True, exist_ok=True)
     head = "".join(f"<th>{h}</th>" + ("<th>Recovery progress (%)</th><th>eC before vs after</th>"
+                                      "<th>eC before vs after (by Run, by corruption)</th>"
                                       if key == "recovery" else "") for key, h, _ in DIMENSIONS)
 
     def image(kind, st, base, draw):
@@ -589,9 +612,12 @@ def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, e
     def cells(st, base, no_partial=False):
         prog = image("progress", st["progress"], base, lambda s, path: progress_png(s, path, ylim))
         ec = image("ec", st["ec"], base, lambda s, path: ec_png(s, path, eclim))
+        ec_run = image("ec_run", st["ec"], base, lambda s, path: ec_png(s, path, eclim, panels=EC_PANELS_RUN))
         return "".join("<td>" + "".join(bar(label, n, scale[key], color, {**base, **part})
                                         for label, part, n, color in entries(key, st, no_partial)) + "</td>"
-                       + (progress_cell(st["progress"], prog) + ec_cell(st["ec"], ec) if key == "recovery" else "")
+                       + (progress_cell(st["progress"], prog) + ec_cell(st["ec"], ec)
+                          + ec_cell(st["ec"], ec_run, "eC before vs after by Run and corruption")
+                          if key == "recovery" else "")
                        for key, _, _ in DIMENSIONS)
 
     def runtime(st):

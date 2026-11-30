@@ -532,9 +532,10 @@ class V5ReportTests(unittest.TestCase):
             cells = re.findall(r"<td class=progress>(.*?)</td>", text, re.S)
             imgs = [m for c in cells for m in re.findall(r"<img class=prog src='([^']+)'", c)]
             self.assertTrue(imgs and all((Path(tmp) / i).read_bytes()[:4] == b"\x89PNG" for i in imgs))
-        self.assertEqual(len(cells), 2 * 2 * (1 + 3 + 4))                  # progress + eC cells, Tables 1-3, both runs
+        self.assertEqual(len(cells), 3 * 2 * (1 + 3 + 4))      # progress + 2 eC cells, Tables 1-3, both runs
         self.assertIn("plotted 10 / 10 (finite eC before and after)", cells[1])   # eC scatter: every group
         self.assertEqual(sum("images/ec__" in i for i in imgs), 2 * (1 + 3 + 4))   # one eC image per row
+        self.assertEqual(sum("images/ec_run__" in i for i in imgs), 2 * (1 + 3 + 4))   # + one by Run/corruption
         self.assertEqual(len(imgs), len(set(imgs)))                         # same-named runs do not collide
         self.assertIn(cmp.NO_PROGRESS, " ".join(cells))                     # noise only / cancelling / uncorrupted
         self.assertIn("plotted 5 / 10 · not applicable 4 · missing/invalid 1", cells[0])
@@ -548,6 +549,11 @@ class V5ReportTests(unittest.TestCase):
                          ["all", "success", "partial_success", "failure", "unavailable"])
         ec = summaries[0]["table1"]["ec"]
         self.assertEqual(sorted(p["id"] for p in ec["points"]), sorted(summaries[0]["table1"]["ids"]))
+        for p in ec["points"]:                                              # Run category: blocked split by reason
+            c = next(c for c in rows[0]["cases"] if c["id"] == p["id"])
+            self.assertEqual(p["run_outcome"], f"blocked:{c['blocked_reason']}" if c["application"] == "blocked"
+                             else c["application"])
+            self.assertTrue(p["run_outcome"] in cmp.RUN_OUTCOMES or p["run_outcome"] in q.ACCOUNTING_STATES)
         self.assertEqual(cmp.ec_stats([dict(id="x", eC_before=.3, eC_after=None), dict(id="y", eC_before=float("nan"),
                                                                                        eC_after=.2)])["plotted"], 0)
         lo, hi = cmp.progress_range(summaries)

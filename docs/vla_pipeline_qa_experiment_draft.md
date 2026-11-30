@@ -892,3 +892,16 @@ Implements the 2026-11-18 Solved precedence and Recovery progress plots above. N
 **Progress plots replaced (2026-11-18, later) [USER: "just do em with seaborn … and put the image"].** The SVG swarms, tooltips, point→case click and zoom toggle are removed. Each summary row now embeds one matplotlib PNG (`images/progress__<row>__<hash>.png`, seaborn is not installed in `ml/.venv`): left panel by Pipeline Result, right by Recovery, each with an All column, per column a Tukey box (1.5 IQR, no separate fliers) plus every case as one deterministically jittered point (hollow = accounting state). Y axis shared by all rows, symlog (linear within ±100 %, log beyond) instead of the specified common linear axis, so the −1346 % … 101 699 % small-D tail stays on the plot without flattening 0…100 %. Dashed 0 % / 100 %. Per-case progress remains in the case table and evidence JSON. Only the report changes; labels and counts are identical.
 
 **eC before vs after plots (2026-11-18) [USER].** New summary column right of Recovery progress: one PNG per row (`images/ec__<row>__<hash>.png`), eC before (archived, x) vs eC after the recipe (y) for every case with both finite (any group, unlike progress), two panels colored by Pipeline Result and by Recovery. Log–log, one common square range over all rows (val eC spans ~3e-5 … 5), y = x and the absolute ±0.05 Similar band dashed; larger categories drawn first so small ones stay visible. On val, 181 cases have eC after < 0.01; reference eC median 0.04, ≥10% at ~1e-4.
+
+**eC before vs after by Run and by corruption (2026-11-30, Week 12 TODO 1) [USER: Tanmoy].** Another summary column to the right of "eC before vs after", one more PNG per row in Tables 1–3 (`images/ec_run__<row>__<hash>.png`). It has the same points, axes, y = x line and ±0.05 band. Left panel: Run outcome, with Applied and each Blocked reason as its own color (Low Initial SNR, Solution Lowers SNR, Empty Model/Mask, Other, Reason unknown) and accounting states hollow. Right panel: injected corruption kind (none/control, amp, phase, noise, and the four mixtures; "noise" is the extra Gaussian thermal noise). Only the report changes: labels, counts, the existing plots and the case table are untouched. The point category is `run_outcome = blocked:<reason> | application`.
+
+Check on the synced val evidence (1784/1785 cases plotted). Blocked cases lie exactly on y = x because the input is unchanged and the archived eC is reused. Along y = x they fall mostly in the upper part: median eC before is 0.39 for Low Initial SNR (n = 415) versus 0.12 for Applied (n = 1237), and 70% of the top-quartile eC-before cases (eC > 0.31) are blocked versus 10–15% in the lower quartiles. The exception is Solution Lowers SNR (n = 127, median 0.08), which sits low. Phase-only cases are never blocked (0/252). Every kind containing amp or noise is blocked at 37–45%, except amp+phase (10%).
+
+Rebuild on CHPC (report only, no CASA or reruns; existing image thumbnails and image-metric cache are reused). Then sync with `bin/sync-reports`:
+
+```
+git pull
+bin/run ml scripts/vla_pipeline_qa.py --report --output runs/vla-pipeline-qa-v2-val-256-center-on-20261112-0054
+# any other run or multi-run comparison the same way, e.g.
+bin/run ml scripts/vla_pipeline_qa_compare.py --output runs/<compare-output> runs/<run1> runs/<run2> ...
+```
