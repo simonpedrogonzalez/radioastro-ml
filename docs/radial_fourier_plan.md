@@ -149,7 +149,7 @@ Shared geometry, extractor and driver: see [radii plan §7](radii_ablation_plan.
 - `scripts/features/radial_fourier.py`, per geometry and channel (C, R, PSF/max|PSF| on its own centre):
   - **Rings:** the §2 edges, clipped to r_full.
   - **Angles:** power of two ≥ 64, with the tangential step ≤ 0.5 px at the outer edge (largest singular value of the transformed-to-pixel map).
-  - **Radii:** midpoints ≤ 0.5 px apart.
+  - **Radii:** midpoints ≤ 0.25 px apart. (At ≤ 0.5 px the frozen sampling check failed on CHPC val data, 2026-12-01: `circ.C.r1.mu` changed by 1.1× tolerance at half the step on 3/21 sources, the steep convolved-model core. At ≤ 0.25 px all 121 train+val sources pass, worst 0.27 of tolerance.)
   - **Interpolation:** bilinear. A ring with any invalid donor is unavailable.
   - **Streaming:** chunks of ≤ 1e6 samples.
   - **Radial weights:** ∝ r.

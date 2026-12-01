@@ -3,7 +3,7 @@
 Per geometry (beam, circ) and channel (C, R on the catalogue-centred image grid; PSF/max|PSF| on its own centre),
 rings [lo, min(hi, r_full)) with lo >= 0.5: C 0.5,1,2,4,r_full; R and PSF 0.5,2,4,8,16,r_full. A ring is sampled
 on n_theta equally spaced angles (power of two >= 64, tangential step <= 0.5 native pixel at the outer edge) and
-radial midpoints spaced <= 0.5 native pixel, by bilinear interpolation from valid pixels only (a ring with any
+radial midpoints spaced <= 0.25 native pixel, by bilinear interpolation from valid pixels only (a ring with any
 invalid donor is unavailable, never zero-filled). Samples are averaged over radius with weights proportional to r,
 giving f_j(theta), and streamed in chunks of <= 1e6 samples. The sign-split profiles rectify the same samples.
 
@@ -58,7 +58,7 @@ def ring_plan(geo, lo, hi, angle_factor=1, radial_factor=1):
         return None
     up = lambda v: math.ceil(v - 1e-9)                     # robust to round-off in the geometry
     n_theta = max(MIN_ANGLES, 2 ** up(math.log2(2 * math.pi * hi * geo["smax"] / .5))) * angle_factor
-    n_r = up((hi - lo) * geo["smax"] / .5) * radial_factor
+    n_r = up((hi - lo) * geo["smax"] / .25) * radial_factor        # 0.5 px failed the frozen check (C core)
     return lo + (np.arange(n_r) + .5) * (hi - lo) / n_r, n_theta, hi
 
 
