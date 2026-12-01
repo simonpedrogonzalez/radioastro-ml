@@ -287,6 +287,26 @@ class BackendCheckLogic(unittest.TestCase):
         noise = next(c for c in cases if c["name"].startswith("noise"))
         self.assertEqual(noise["errors"]["features"], 0.)
 
+    def test_split_tied_crest_is_a_tie_difference_not_a_failure(self):
+        # Two points give a cosine fringe with exactly equal crests; 1e-13 round-off splits a crest into extra peaks,
+        # which changes the distinct-peak shares peak.k* (CHPC 2026-11-30: 111 vs 115 peaks, peak.k30 off by 2.8e-5).
+        import scripts.check_fourier_backends as cfb
+        name, y, h, rot = next(f for f in cfb.synthetic(cfb.header_for) if f[0].startswith("displaced"))
+        rng = np.random.default_rng(0)
+        old = cfb.casa_fft
+        cfb.casa_fft = lambda y, header, work: (lambda z, u, v: (z * (1 + 1e-13 * rng.standard_normal(z.shape)), u, v))(
+            *fourier.phase_centered_fft(y, header))
+        try:
+            c = cfb.compare(name, y, h, None, rot)
+        finally:
+            cfb.casa_fft = old
+        self.assertTrue(c["tied_top_cells"])
+        self.assertNotEqual(*c["diagnostic_differences"]["n_peaks"])          # the crest really split
+        a, b = c["tie_position_differences"]["peak.k30"]
+        self.assertGreater(abs(a - b), 1e-9)                                   # would fail the feature tolerance
+        self.assertTrue(c["passed"])
+        self.assertLessEqual(c["errors"]["features"], cfb.TOL["features"])
+
 
 class Builder(unittest.TestCase):
     def tables(self, n, seed):

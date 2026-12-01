@@ -69,9 +69,15 @@ def load(val_root, runs, model):
     """Truth and each run's eC predictions, aligned on the validation row ids."""
     val_root = _resolve(val_root)
     npz = val_root / "val.npz" if val_root.is_dir() else val_root
-    with np.load(npz, allow_pickle=False) as z:
+    if npz.suffix == ".json":   # dataset v2.1 manifest (row ids prefixed by part tag, as ml.multitask scores them)
+        from scripts.dataset_v21 import load_manifest
+        z = load_manifest(npz, "val")
         truth = dict(eC=np.asarray(z["eC"], float), row_ids=np.asarray(z["row_ids"]).astype(str),
                      source_ids=np.asarray(z["source_ids"]).astype(str), mask=np.asarray(z["mask"], int))
+    else:
+        with np.load(npz, allow_pickle=False) as z:
+            truth = dict(eC=np.asarray(z["eC"], float), row_ids=np.asarray(z["row_ids"]).astype(str),
+                         source_ids=np.asarray(z["source_ids"]).astype(str), mask=np.asarray(z["mask"], int))
     pred = {}
     for name, run in runs:
         run = _resolve(run)
@@ -422,7 +428,7 @@ def report(output, args, truth, pred, names, bins, overall, images):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--val", default="runs/dataset-v2-matched-val", help="Validation run folder or .npz (truth)")
+    p.add_argument("--val", default="runs/dataset-v2-matched-val", help="Validation run folder, .npz or dataset v2.1 manifest .json (truth)")
     p.add_argument("--run", action="append", metavar="NAME=RUN", help="Multitask run; repeatable; first is the reference")
     p.add_argument("--train", action="append", metavar="NAME=PATH",
                    help="Training set of run NAME (run folder or manifest), for the distribution panel. "

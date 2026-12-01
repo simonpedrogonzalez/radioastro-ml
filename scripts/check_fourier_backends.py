@@ -24,7 +24,8 @@ Compared, with tolerances fixed before looking at real-plane results (both backe
                      cells, numpy (u, v) for both, so only the power differs                               <= 1e-9
                      (diagnostic keys such as n_peaks count tied maxima and are reported, not tested; when
                      the 31 strongest cells contain exact ties (relative 1e-9), keys that depend on WHICH cell
-                     or peak ranks first (POSITION_KEYS) are also reported, not tested)
+                     or peak ranks first, and the distinct-peak shares peak.k* (POSITION_KEYS), are also
+                     reported, not tested)
 CASA's ia.fft works from single-precision pixels even for a double image (float32-representable inputs agree
 to 1e-14, others only to 1e-8), so both backends receive the same float32-rounded pixels; the real planes come
 from float32 FITS anyway.
@@ -52,7 +53,9 @@ from scripts.features.planes import load_case
 from scripts.report_fourier_toy import phase_centered_fft, toy_header
 
 TOL = dict(complex=1e-10, power=1e-10, uv=1e-9, features=1e-9)
-POSITION_KEYS = {"peak_cpb", "peak_angconc10", *(f"patch.k{k}" for k in fv.CUTS)}
+# Tie-dependent keys: which cell/peak ranks first, and the distinct-peak list itself (round-off can split a tied
+# crest into two peaks, changing the peak.k* height shares).
+POSITION_KEYS = {"peak_cpb", "peak_angconc10", *(f"peak.k{k}" for k in fv.CUTS), *(f"patch.k{k}" for k in fv.CUTS)}
 
 
 def casa_fft(y, header, work):
@@ -209,6 +212,8 @@ def main(argv=None):
     Path(a.output).write_text(json.dumps(result, indent=1))
     print("BACKEND CHECK", "PASS" if result["passed"] else "FAIL", f"{result['n_pass']}/{result['n_cases']}",
           f"max power rel {result['max_power_rel_error']:.2e}, features {result['max_feature_abs_error']:.2e}", flush=True)
+    if not result["passed"]:
+        sys.exit(1)   # non-zero so Slurm afterok dependencies stop on a failed gate
 
 
 if __name__ == "__main__":

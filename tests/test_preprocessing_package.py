@@ -99,9 +99,17 @@ class LabelTests(unittest.TestCase):
             assign_label([], "unknown")
 
 
+SMALL28 = {
+    "train": "0011-262 0102+584 0241-082 0403-360 0423-013 0641-033 0655+541 0831+044 1549+026 "
+             "1638+573 1642-063 1721+357 2000-178 2011-157".split(),
+    "val": "0503+020 0552+032 1658+476".split(),
+    "test": "0010+174 1446+173 1608+104".split(),
+}
+
+
 class PartitionTests(unittest.TestCase):
     def test_hard_coded_partitions_are_complete_ordered_and_disjoint(self):
-        self.assertEqual((len(TRAIN_IDS), len(TEST_IDS), len(VAL_IDS)), (141, 30, 31))
+        self.assertEqual((len(TRAIN_IDS), len(TEST_IDS), len(VAL_IDS)), (155, 33, 34))
         self.assertEqual(len(ALL_IDS), len(set(ALL_IDS)))
         for ids in (TRAIN_IDS, TEST_IDS, VAL_IDS):
             self.assertEqual(ids, sorted(ids))
@@ -110,6 +118,12 @@ class PartitionTests(unittest.TestCase):
         self.assertEqual(partition_for_sample("1923-210_phase_snr_10"), "train")
         self.assertEqual(partition_for_sample("1146+399_amp_snr_10"), "test")
         self.assertEqual(partition_for_sample("0022+002"), "val")
+
+    def test_small28_assignment_is_pinned(self):
+        self.assertEqual({k: len(v) for k, v in SMALL28.items()}, {"train": 14, "val": 3, "test": 3})
+        for split, ids in SMALL28.items():
+            self.assertLessEqual(set(ids), set(get_partition_ids(split)))
+        self.assertFalse({"0022+061", "1832-105"} & set(ALL_IDS))  # Ka / Q dropped
 
     def test_ext62_assignment_is_pinned_and_old_sources_keep_their_split(self):
         ext62 = {
@@ -125,7 +139,8 @@ class PartitionTests(unittest.TestCase):
         self.assertEqual(sum(map(len, ext62.values())), 57)
         for split, ids in ext62.items():
             self.assertLessEqual(ids, set(get_partition_ids(split)))
-        old = {split: set(get_partition_ids(split)) - set().union(*ext62.values())
+        small28 = {split: set(ids) for split, ids in SMALL28.items()}
+        old = {split: set(get_partition_ids(split)) - set().union(*ext62.values(), *small28.values())
                for split in ("train", "test", "val")}
         self.assertEqual({k: len(v) for k, v in old.items()}, {"train": 101, "test": 22, "val": 22})
         for sample, split in (("1923-210", "train"), ("1513+236", "train"), ("1146+399", "test"),

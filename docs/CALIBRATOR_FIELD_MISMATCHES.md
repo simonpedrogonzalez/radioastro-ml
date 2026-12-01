@@ -118,17 +118,31 @@ consistent. The labels are wrong, and 7 train objects appear twice.
 Remember these when combining old and new parts (runbook Step 6) and when reading per-source
 results. `scripts.dataset_v21 build` does not detect duplicates.
 
-## Not checked: 12 existing sources without `listobs.txt`
+## Checked 2026-11-30 from the MS: the 12 existing sources without `listobs.txt`
 
-These have an extracted MS (`data/extracted/<id>/<id>/<id>.ms`) but no `listobs.txt`, so the
-text-based check could not run. Checking them requires reading each MS's `FIELD` table (`NAME`,
-`PHASE_DIR`) in CASA.
+`scripts/source_identity.py` (FIELD `PHASE_DIR` vs catalog position, 5 arcsec; job 2643431) was run on
+all 202 partition IDs. It reproduces the 9 mismatches above and finds one more among the 12 sources that
+had no `listobs.txt`; the other 11 match.
 
-| Split | IDs |
-|---|---|
-| train | 0129+236, 0153-331, 0616-349, 0958+474, 1033+412, 1130+382, 1147-382, 1923-210 |
-| val | 0022+002, 0725-009 |
-| test | 1146+399, 1310+323 |
+| ID | Split | Extracted field (actual object) | Separation | Same object also in dataset as |
+|---|---|---|---|---|
+| 0616-349 | train | J0447-2203 | 23.3 deg | none |
+
+- **Origin.** One of the 12 `extracted3` sources (added to the partitions in `3728e61`, 2026-09-28). They
+  were extracted locally with `scripts/extraction_pipeline.py` (from `collect/small_subset/small_selection.csv`),
+  not by nrao-archive-fetcher. 0616-349 is listed as a candidate in the fetcher's `repeated_up_to_3`
+  manifest, but that group was never requested or downloaded. The fetcher fix (`1fa1fb3`) does not apply here.
+- **Duplicates.** J0447-2203 (`0447-220`) is not in the dataset under any other ID, including ext62 and
+  small28, so there is no duplicate and no split leakage.
+- **Where it is used.** v2 train: 85 of 8500 rows in `runs/dataset-v2-matched-train` (1%). Every train set
+  built on top of v2 train inherits those rows: v2.1, v2.2, v2.3, `dataset-v2-220-train` and
+  `dataset-v2-220-oldval-train`. It is not in any val or test set. All models trained so far have seen it.
+- **Impact.** The label is wrong (the data is J0447-2203). As with the other 9, v2 measured flux from the
+  extracted data, so the simulation is self-consistent. Per-source metadata looked up by the name
+  0616-349 (catalog band/flux) refers to a different object.
+
+Like the other 9, it is left unchanged in frozen v2. `scripts/run_thermal_extension.py` now runs this
+check on every requested ID and refuses to simulate if any fails.
 
 `data/extracted/` also contains two stray non-source files, `322.html` and `tanmoy_has_seen.txt`. They
 were ignored.

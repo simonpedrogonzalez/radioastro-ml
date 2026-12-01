@@ -18,6 +18,9 @@ and imaging settings, else imaged now with the original flags); otherwise the so
 --simulation-flags unflag: clear inherited FLAG/FLAG_ROW on the simulation copy only.
 Without both options the legacy matched-dynamic-range simulation runs.
 
+Before simulating, every MS must pass scripts/source_identity.py (field phase centre within
+5 arcsec of the ID's catalog position); otherwise nothing runs.
+
 The directory's report.json lists successful sources in "samples" and failures in "failures".
 Refuses a directory whose report.json already holds sources outside the list
 (e.g. the legacy thermal run), so old runs are never mixed into or extended.
@@ -91,6 +94,10 @@ def main(argv=None):
     output, ids, options = parse(argv)
     print(f"THERMAL EXTENSION {len(ids)} sources -> {output} {options}", flush=True)
     from scripts import compare_extracted_thermal_simulations as thermal
+    from scripts.source_identity import require_identities
+
+    # Refuse to simulate an MS whose field is not the calibrator its ID names.
+    require_identities(ids, options["extracted_root"] or thermal.DEFAULT_EXTRACTED_MS_ROOT)
 
     thermal.main(output, sample_ids=ids, **options)
 

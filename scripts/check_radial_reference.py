@@ -299,6 +299,8 @@ def main(argv=None):
         for env, d in result["boundary_sensitivity"].items():
             print(f"x10 detection over {d['seeds']} seeds, {env}: estimator {d['estimator']}, oracle {d['oracle']}")
     print("RADIAL CHECK", "PASS" if result["passed"] else "FAIL", f"{result['n_pass']}/{result['n_checks']}", flush=True)
+    if not result["passed"]:
+        raise SystemExit(1)   # non-zero so Slurm afterok dependencies stop on a failed gate
 
 
 if __name__ == "__main__":

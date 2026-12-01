@@ -1,0 +1,23 @@
+{
+  "split": "train",
+  "source_ids": [
+    "0011-262",
+    "0102+584",
+    "0241-082",
+    "0403-360",
+    "0423-013",
+    "0641-033",
+    "0655+541",
+    "0831+044",
+    "1549+026",
+    "1638+573",
+    "1642-063",
+    "1721+357",
+    "2000-178",
+    "2011-157"
+  ],
+  "thermal_dir": "collect/experiments/extracted_thermal_simulation_comparison_small28_v2_20261130",
+  "seed": 20261130,
+  "flux_policy": "nrao_then_clean",
+  "simulation_flags": "unflag"
+}
