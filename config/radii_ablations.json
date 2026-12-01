@@ -1,0 +1,305 @@
+{
+ "plan": "docs/radii_ablation_plan.md",
+ "version": 1,
+ "seeds": [
+  42,
+  43,
+  44
+ ],
+ "bootstrap": 1000,
+ "practical_margin": 0.01,
+ "note": "Settings are overrides of 'defaults' (= A). edit: candidate edit of A for the combination stage; supported_vs: comparator that must answer Yes for a 'supported improvement'.",
+ "defaults": {
+  "scale": true,
+  "channels": "CR",
+  "geometry": "beam",
+  "c_edges": "legacy",
+  "r_edges": "legacy",
+  "r_stat": "contrast",
+  "r_level": false,
+  "peaks": false,
+  "angular": "none",
+  "psf": false
+ },
+ "base": "A",
+ "configs": [
+  {
+   "id": "B",
+   "set": {
+    "scale": false,
+    "channels": ""
+   },
+   "change": "all22 only"
+  },
+  {
+   "id": "G",
+   "set": {
+    "channels": ""
+   },
+   "change": "B + log10(s)"
+  },
+  {
+   "id": "L",
+   "set": {
+    "scale": false
+   },
+   "change": "B + legacy C+R radial (historical comparator)"
+  },
+  {
+   "id": "A",
+   "set": {},
+   "change": "G + legacy C+R radial (common reference)"
+  },
+  {
+   "id": "C",
+   "set": {
+    "channels": "C"
+   },
+   "edit": true,
+   "change": "G + legacy C only"
+  },
+  {
+   "id": "R",
+   "set": {
+    "channels": "R"
+   },
+   "edit": true,
+   "change": "G + legacy R only"
+  },
+  {
+   "id": "P",
+   "set": {
+    "channels": "",
+    "psf": true
+   },
+   "change": "G + PSF radial block"
+  },
+  {
+   "id": "AP",
+   "set": {
+    "psf": true
+   },
+   "edit": true,
+   "change": "A + PSF radial block"
+  },
+  {
+   "id": "Circle",
+   "set": {
+    "geometry": "circ"
+   },
+   "edit": true,
+   "change": "equal-area circular radii instead of elliptical"
+  },
+  {
+   "id": "C-linear",
+   "set": {
+    "c_edges": "linear"
+   },
+   "edit": true,
+   "change": "C edges 0,1,2,3,4,end"
+  },
+  {
+   "id": "R-linear",
+   "set": {
+    "r_edges": "linear"
+   },
+   "edit": true,
+   "change": "R edges 0,4,8,12,16,end"
+  },
+  {
+   "id": "R-level",
+   "set": {
+    "r_level": true
+   },
+   "edit": true,
+   "change": "A + whole-field RMS(R/s)"
+  },
+  {
+   "id": "R-shared",
+   "set": {
+    "r_stat": "shared"
+   },
+   "edit": true,
+   "change": "R contrast replaced by positive/negative mean((R/s)^2)"
+  },
+  {
+   "id": "Peaks",
+   "set": {
+    "r_level": true,
+    "peaks": true
+   },
+   "edit": true,
+   "supported_vs": "R-level",
+   "change": "R-level + max |C/s|, max |R/s| per ring"
+  },
+  {
+   "id": "Grid-control",
+   "set": {
+    "angular": "grid"
+   },
+   "edit": true,
+   "change": "A + complete angular-analysis ring statistics (no sectors)"
+  },
+  {
+   "id": "Cells-4",
+   "set": {
+    "angular": "cells4"
+   },
+   "edit": true,
+   "supported_vs": "Grid-control",
+   "change": "Grid-control + signed energy in K=4 cells"
+  },
+  {
+   "id": "Cells-8",
+   "set": {
+    "angular": "cells8"
+   },
+   "edit": true,
+   "supported_vs": "Grid-control",
+   "change": "Grid-control + signed energy in K=8 cells"
+  },
+  {
+   "id": "Cells-mean",
+   "set": {
+    "angular": "cellsmean"
+   },
+   "edit": true,
+   "supported_vs": "Grid-control",
+   "change": "Grid-control + positive/negative mean intensity in K=8 cells"
+  },
+  {
+   "id": "Pooled-8",
+   "set": {
+    "angular": "pooled8"
+   },
+   "edit": true,
+   "supported_vs": "Grid-control",
+   "change": "Grid-control + K=8 maximum share and concentration"
+  }
+ ],
+ "requires": {
+  "c_edges=linear": "C",
+  "r_edges=linear": "R",
+  "r_stat=shared": "R",
+  "r_level=true": "R",
+  "peaks=true": "R"
+ },
+ "comparisons": [
+  {
+   "candidate": "G",
+   "vs": "B",
+   "question": "Does the retained intensity scale help by itself?"
+  },
+  {
+   "candidate": "L",
+   "vs": "B",
+   "question": "Reproduce the reported radial gain"
+  },
+  {
+   "candidate": "A",
+   "vs": "L",
+   "question": "Does log10(s) add to legacy radial?"
+  },
+  {
+   "candidate": "C",
+   "vs": "G",
+   "question": "Model radial block alone"
+  },
+  {
+   "candidate": "R",
+   "vs": "G",
+   "question": "Residual radial block alone"
+  },
+  {
+   "candidate": "A",
+   "vs": "C",
+   "question": "Does R add beyond C?"
+  },
+  {
+   "candidate": "A",
+   "vs": "R",
+   "question": "Does C add beyond R?"
+  },
+  {
+   "candidate": "P",
+   "vs": "G",
+   "question": "Does PSF help by itself?"
+  },
+  {
+   "candidate": "AP",
+   "vs": "A",
+   "question": "Does PSF add beyond C+R?"
+  },
+  {
+   "candidate": "Circle",
+   "vs": "A",
+   "question": "Is beam-shaped geometry useful? (Circle better = no)"
+  },
+  {
+   "candidate": "C-linear",
+   "vs": "A",
+   "question": "Regular model radii vs the finer core"
+  },
+  {
+   "candidate": "R-linear",
+   "vs": "A",
+   "question": "Regular residual radii vs near-source detail"
+  },
+  {
+   "candidate": "R-level",
+   "vs": "A",
+   "question": "Did R contrast discard useful amplitude?"
+  },
+  {
+   "candidate": "R-shared",
+   "vs": "A",
+   "question": "Shared-scale R energy instead of contrast"
+  },
+  {
+   "candidate": "R-shared",
+   "vs": "R-level",
+   "question": "Representation: shared-scale energy vs contrast + level"
+  },
+  {
+   "candidate": "Peaks",
+   "vs": "R-level",
+   "question": "Do localized extremes add beyond energy and level?"
+  },
+  {
+   "candidate": "Grid-control",
+   "vs": "A",
+   "question": "Changed radial coverage / ring statistics alone"
+  },
+  {
+   "candidate": "Cells-4",
+   "vs": "Grid-control",
+   "question": "Direction (K=4) beyond the same rings"
+  },
+  {
+   "candidate": "Cells-8",
+   "vs": "Grid-control",
+   "question": "Direction (K=8) beyond the same rings"
+  },
+  {
+   "candidate": "Cells-8",
+   "vs": "Cells-4",
+   "question": "Is finer angular localization useful?"
+  },
+  {
+   "candidate": "Cells-mean",
+   "vs": "Cells-8",
+   "question": "First vs second moments at fixed geometry"
+  },
+  {
+   "candidate": "Cells-mean",
+   "vs": "Grid-control",
+   "question": "Cell means beyond ring means"
+  },
+  {
+   "candidate": "Pooled-8",
+   "vs": "Grid-control",
+   "question": "Is concentration enough, without sector labels?"
+  }
+ ],
+ "interactions": []
+}

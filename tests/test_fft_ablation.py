@@ -241,10 +241,37 @@ class RecommendationTradeoff(unittest.TestCase):
             stages = {"A": list(plan), "B-int": [], "B-comb": [], "C": []}
             rep.write(out, recipes, registry, stages, {}, [42, 43], val, boots=200, margin=.01)
             r = json.loads((out / "summary.json").read_text())["recommendation"]["eC"]
-            self.assertEqual(r["use"], "R0")
-            self.assertTrue(r["tradeoff_vs_incumbent"])
-            self.assertEqual(r["vs_incumbent_use"]["J"]["status"], "worse")
-            self.assertIn("Trade-off against C0+R0", r["text"])
+            # Joint guard: R0 is better on eC but J worsens > 1% (against B and the incumbent): NOT recommended.
+            # The fallback must pass the guard too: B is worse than the incumbent, which beats B on both metrics.
+            self.assertEqual(r["winner"], "R0")
+            self.assertIn("C0+R0", r["failed_guard"]["R0"])
+            self.assertEqual(r["use"], "C0+R0")
+            self.assertFalse(r["tradeoff_vs_incumbent"])
+
+    def test_larger_candidate_must_not_worsen_J_against_the_incumbent(self):
+        # A LARGER set improves eC over the incumbent but J worsens ~30%: the incumbent is kept.
+        val = fake_data(200, 7)
+        val["source_ids"] = np.asarray([f"s{i % 8}" for i in range(200)])
+        val["eC"] = val["y_all"]
+        rng = np.random.default_rng(2)
+        recipes = fa.load_recipes()
+        recipes["by_id"] = {c["id"]: c for c in recipes["configs"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            plan = {"B": (.30, 22, .05), "C0+R0": (.20, 38, .05), "Cpeak": (.10, 60, .3)}
+            registry = {}
+            for cid, (noise, n, other) in plan.items():
+                fake_fit_folder(out, cid, val, noise, [42, 43], rng, other_noise=other)
+                registry[cid] = dict(stage="A", alias_of=None, n_features=n, change=cid, channel="")
+            rep.write(out, recipes, registry, {"A": list(plan), "B-int": [], "B-comb": [], "C": []}, {}, [42, 43], val,
+                      boots=200, margin=.01)
+            s = json.loads((out / "summary.json").read_text())
+            r = s["recommendation"]["eC"]
+            self.assertEqual(r["winner"], "Cpeak")
+            self.assertGreater(r["vs_incumbent"]["J"]["hi"], .01)       # J may worsen > 1% against the incumbent
+            self.assertEqual(r["vs_incumbent"]["eC"]["status"], "better")
+            self.assertEqual(r["use"], "C0+R0")
+            self.assertIn("fails the guard", r["text"])
 
 
 class BackendCheckLogic(unittest.TestCase):

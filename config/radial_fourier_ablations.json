@@ -1,0 +1,300 @@
+{
+ "plan": "docs/radial_fourier_plan.md",
+ "version": 1,
+ "seeds": [
+  42,
+  43,
+  44
+ ],
+ "bootstrap": 1000,
+ "practical_margin": 0.01,
+ "note": "Settings are overrides of 'defaults' (= H3). Every recipe includes the H0 controls (mu, L1, Q, zero flags) of its geometry and the availability flags of both geometries.",
+ "defaults": {
+  "scale": true,
+  "geometry": "beam",
+  "channels": "CR",
+  "orders": 4,
+  "pooling": "rings",
+  "norm": "shared",
+  "input": "signed",
+  "orient": false,
+  "products": "none",
+  "psf": false
+ },
+ "base": "H3",
+ "configs": [
+  {
+   "id": "H0",
+   "set": {
+    "channels": ""
+   },
+   "change": "G + radial-mean/L1/Q controls only (beam)"
+  },
+  {
+   "id": "H1",
+   "set": {
+    "channels": "C"
+   },
+   "edit": true,
+   "change": "C amplitudes, m=1..4"
+  },
+  {
+   "id": "H2",
+   "set": {
+    "channels": "R"
+   },
+   "edit": true,
+   "change": "R amplitudes, m=1..4"
+  },
+  {
+   "id": "H3",
+   "set": {},
+   "change": "C+R amplitudes, m=1..4 (reference recipe)"
+  },
+  {
+   "id": "H4",
+   "set": {
+    "orders": 2
+   },
+   "edit": true,
+   "change": "H3 with m=1..2"
+  },
+  {
+   "id": "H5",
+   "set": {
+    "orders": 6
+   },
+   "edit": true,
+   "change": "H3 with m=1..6"
+  },
+  {
+   "id": "H6",
+   "set": {
+    "pooling": "global"
+   },
+   "edit": true,
+   "change": "one whole-aperture amplitude vector per channel"
+  },
+  {
+   "id": "H7-control",
+   "set": {
+    "geometry": "circ",
+    "channels": ""
+   },
+   "change": "H0 with circular-coordinate controls"
+  },
+  {
+   "id": "H7",
+   "set": {
+    "geometry": "circ"
+   },
+   "edit": true,
+   "supported_vs": "H7-control",
+   "change": "H7-control + circular C+R amplitudes"
+  },
+  {
+   "id": "H8",
+   "set": {
+    "norm": "channel"
+   },
+   "edit": true,
+   "change": "H3 with A/Q (Q stays in the controls)"
+  },
+  {
+   "id": "H9",
+   "set": {
+    "orient": true
+   },
+   "edit": true,
+   "change": "H3 + a, b"
+  },
+  {
+   "id": "H10-control",
+   "set": {
+    "products": "amp"
+   },
+   "edit": true,
+   "change": "H3 + adjacent-ring amplitude products"
+  },
+  {
+   "id": "H10",
+   "set": {
+    "products": "complex"
+   },
+   "edit": true,
+   "supported_vs": "H10-control",
+   "change": "H10-control + Re/Im adjacent-ring cross-products"
+  },
+  {
+   "id": "H11",
+   "set": {
+    "channels": "",
+    "psf": true
+   },
+   "change": "H0 + PSF harmonic amplitudes (R grid)"
+  },
+  {
+   "id": "H12",
+   "set": {
+    "psf": true
+   },
+   "edit": true,
+   "change": "H3 + PSF harmonic amplitudes"
+  },
+  {
+   "id": "H13",
+   "set": {
+    "input": "split"
+   },
+   "edit": true,
+   "change": "H3 amplitudes from separate positive/negative images"
+  }
+ ],
+ "requires": {},
+ "conflicts": [
+  [
+   "pooling=global",
+   "products=amp"
+  ],
+  [
+   "pooling=global",
+   "products=complex"
+  ]
+ ],
+ "comparisons": [
+  {
+   "candidate": "H0",
+   "vs": "G",
+   "question": "Do radial means / L1 / Q controls help? (radial means)"
+  },
+  {
+   "candidate": "H1",
+   "vs": "H0",
+   "question": "Model angular information alone"
+  },
+  {
+   "candidate": "H2",
+   "vs": "H0",
+   "question": "Residual angular information alone"
+  },
+  {
+   "candidate": "H3",
+   "vs": "H0",
+   "question": "Angular strength beyond the matched non-angular controls"
+  },
+  {
+   "candidate": "H3",
+   "vs": "H1",
+   "question": "Does R angular add to C?"
+  },
+  {
+   "candidate": "H3",
+   "vs": "H2",
+   "question": "Does C angular add to R?"
+  },
+  {
+   "candidate": "H4",
+   "vs": "H3",
+   "question": "Are low orders sufficient? (No difference = yes)"
+  },
+  {
+   "candidate": "H5",
+   "vs": "H3",
+   "question": "Do m=5,6 add information?"
+  },
+  {
+   "candidate": "H6",
+   "vs": "H3",
+   "question": "Is radial resolution useful? (H6 worse = yes)"
+  },
+  {
+   "candidate": "H7-control",
+   "vs": "H0",
+   "question": "Circular radial coverage without harmonics"
+  },
+  {
+   "candidate": "H7",
+   "vs": "H7-control",
+   "question": "Circular harmonics beyond circular controls"
+  },
+  {
+   "candidate": "H7",
+   "vs": "H3",
+   "question": "Circular vs beam geometry, full recipe"
+  },
+  {
+   "candidate": "H8",
+   "vs": "H3",
+   "question": "Channel-normalized shape vs shared intensity scale"
+  },
+  {
+   "candidate": "H9",
+   "vs": "H3",
+   "question": "Does absolute angular orientation/sign help?"
+  },
+  {
+   "candidate": "H10-control",
+   "vs": "H3",
+   "question": "Do explicit amplitude interactions help?"
+  },
+  {
+   "candidate": "H10",
+   "vs": "H10-control",
+   "question": "Does phase add beyond matched amplitude products?"
+  },
+  {
+   "candidate": "H11",
+   "vs": "H0",
+   "question": "Is PSF context useful alone?"
+  },
+  {
+   "candidate": "H12",
+   "vs": "H3",
+   "question": "Does PSF complement C+R harmonics?"
+  },
+  {
+   "candidate": "H13",
+   "vs": "H3",
+   "question": "Does sign separation help?"
+  },
+  {
+   "candidate": "H13",
+   "vs": "H0",
+   "question": "Sign-split amplitudes beyond controls"
+  }
+ ],
+ "interactions": [
+  {
+   "title": "Does circular geometry change the angular gain? (H7 \u2212 H7-control vs H3 \u2212 H0)",
+   "factors": [
+    "beam C+R harmonics",
+    "circular geometry"
+   ],
+   "arms": [
+    "H0",
+    "H3",
+    "H7-control",
+    "H7"
+   ]
+  }
+ ],
+ "fft_incumbent": {
+  "fft_config": "config/fft_ablations.json",
+  "blocks": [
+   "Cpeak",
+   "Cpatch",
+   "Rscore+H"
+  ],
+  "reported": {
+   "eC": 0.0786,
+   "J": 0.5684,
+   "run": "fft-ablations-v1"
+  },
+  "interaction_arms": [
+   "radial",
+   "radial + [Cpeak & Cpatch & Rscore+H]",
+   "energy+radial",
+   "energy+radial + [Cpeak & Cpatch & Rscore+H]"
+  ]
+ }
+}

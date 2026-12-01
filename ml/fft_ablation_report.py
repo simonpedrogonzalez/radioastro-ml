@@ -327,52 +327,11 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
 
     def winner(key, pool):
         return min(pool, key=lambda c: (an.point[c][key], total[c], c)) if pool else None
-    rec = {}
     incumbent = "C0+R0" if "C0+R0" in sc else "B"
     references = [c for c in dict.fromkeys(["B", incumbent, *recipes.get("context_sets", [])]) if c in sc]
-    for key, other in (("eC", "J"), ("J", "eC")):
-        w = winner(key, ids)
-        refs = {c: an.compare(w, c) for c in references if total[c] < total[w]}
-        not_beaten = [c for c, x in refs.items() if x[key]["status"] != "better"]
-        r = dict(winner=w, fourier_winner=winner(key, fourier), references_checked=list(refs),
-                 vs_B=an.compare(w, "B") if w != "B" else None,
-                 vs_incumbent=an.compare(w, incumbent) if w != incumbent else None)
-        if not_beaten:
-            use = min(not_beaten, key=lambda c: (total[c], an.point[c][key], c))
-            x = refs[use]
-            word = {"same": "equivalent to", "worse": "worse than", "unclear": "not convincingly better than"}[x[key]["status"]]
-            r["use"] = use
-            r["text"] = (f"Keep <b>{html.escape(use)}</b> ({total[use]} inputs). The numerically best configuration, "
-                         f"{html.escape(w)} ({total[w]} inputs), is {word} it on {key}: {pct(x[key]['point'])} "
-                         f"[{pct(x[key]['lo'])}, {pct(x[key]['hi'])}].")
-        else:
-            eq = [c for c in ids if total[c] < total[w]
-                  and (lambda x: x["eC"]["status"] == "same" and x["J"]["status"] == "same")(an.compare(c, w))]
-            use = min(eq, key=lambda c: (total[c], an.point[c][key], c)) if eq else w
-            r["use"] = use
-            r["text"] = (f"Use <b>{html.escape(use)}</b> ({total[use]} inputs): {html.escape(w)} is convincingly "
-                         f"better on {key} than every simpler reference ({', '.join(map(html.escape, refs)) or 'none'})"
-                         + (f", and {html.escape(use)} is equivalent to it on both eC and J with fewer inputs." if use != w else ".")
-                         if refs else f"Use <b>{html.escape(use)}</b>: best {key} and no simpler reference exists.")
-            risk = [c for c, x in refs.items() if x[other]["hi"] > margin]
-            if risk:
-                r["text"] += (f" Trade-off: against {', '.join(map(html.escape, risk))}, {other} may worsen by more "
-                              f"than {100 * margin:g}%.")
-        # The incumbent (current fft block) is always a comparator, whatever its input count: report the
-        # recommended configuration against it on both eC and J and flag a trade-off explicitly.
-        use = r["use"]
-        r["vs_incumbent_use"] = x = an.compare(use, incumbent) if use != incumbent else None
-        r["tradeoff_vs_incumbent"] = bool(x) and any(x[m]["status"] == "worse" or x[m]["hi"] > margin
-                                                     for m in ("eC", "J"))
-        if x:
-            r["text"] += (f" Against {incumbent} (current fft block): eC RMSE {pct(x['eC']['point'])} "
-                          f"[{pct(x['eC']['lo'])}, {pct(x['eC']['hi'])}], J {pct(x['J']['point'])} "
-                          f"[{pct(x['J']['lo'])}, {pct(x['J']['hi'])}] — {badge(x['answer'])}.")
-            if r["tradeoff_vs_incumbent"]:
-                worse = [m for m in ("eC", "J") if x[m]["status"] == "worse" or x[m]["hi"] > margin]
-                r["text"] = (f"<span class='worse'>⚠ Trade-off against {incumbent}: "
-                             f"{' and '.join(worse)} may worsen by more than {100 * margin:g}%.</span> " + r["text"])
-        rec[key] = r
+    rec = recommend(an, ids, total, references, incumbent, margin)
+    for key in rec:
+        rec[key]["fourier_winner"] = winner(key, fourier)
 
     # Stability of the winners under source omission.
     omit = an.omission(ids, val)
@@ -481,6 +440,87 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
     write_csv(output, lead, all_comps + loo + ctx, flat)
     page = render(summary, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf)
     (output / "report.html").write_text(page)
+
+
+def recommend(an, ids, total, references, incumbent, margin):
+    """Per lead metric (key; the other lead metric is `other`). A configuration c may be recommended only if it passes
+    the plan's joint guard against every SIMPLER reference and against the INCUMBENT (whatever its size): better on
+    key (>= margin, interval below 0) and other's upper bound <= +margin. Candidates in order: the numerical winner,
+    then the references by score; the first that passes is used. If none passes, the incumbent (status quo) is kept.
+    A simpler configuration equivalent to the choice on both eC and J ("same") replaces it only if it passes the guard
+    too (or the choice is the status-quo fallback). Returns {key: dict(winner, use, text, ...)}."""
+    refs = [c for c in dict.fromkeys([*references, incumbent]) if c in an.sc]
+
+    def checks(c):
+        return [r for r in refs if r != c and (total[r] < total[c] or r == incumbent)]
+
+    def failures(c, key, other):
+        out = []
+        for r in checks(c):
+            x = an.compare(c, r)
+            if not (x[key]["status"] == "better" and x[other]["hi"] <= margin):
+                out.append((r, x))
+        return out
+
+    def describe(c, r, x, key, other):
+        return (f"against {html.escape(r)}: {key} {pct(x[key]['point'])} [{pct(x[key]['lo'])}, {pct(x[key]['hi'])}] "
+                f"({x[key]['status']}), {other} {pct(x[other]['point'])} [{pct(x[other]['lo'])}, {pct(x[other]['hi'])}]")
+
+    rec = {}
+    for key, other in (("eC", "J"), ("J", "eC")):
+        w = min(ids, key=lambda c: (an.point[c][key], total[c], c))
+        candidates = list(dict.fromkeys([w] + sorted(refs, key=lambda c: (an.point[c][key], total[c], c))))
+        failed, use = {}, None
+        for c in candidates:
+            f = failures(c, key, other)
+            if not f:
+                use = c
+                break
+            failed[c] = f
+        fallback = use is None
+        if fallback:
+            use = incumbent if incumbent in an.sc else w
+        eq = [c for c in ids if total[c] < total[use] and (fallback or not failures(c, key, other))
+              and (lambda x: x["eC"]["status"] == "same" and x["J"]["status"] == "same")(an.compare(c, use))]
+        chosen = use
+        if eq:
+            use = min(eq, key=lambda c: (total[c], an.point[c][key], c))
+        r = dict(winner=w, use=use, guard_checked={c: checks(c) for c in [w, chosen]},
+                 failed_guard={c: [x for x, _ in f] for c, f in failed.items()},
+                 vs_B=an.compare(w, "B") if w != "B" and "B" in an.sc else None,
+                 vs_incumbent=an.compare(w, incumbent) if w != incumbent and incumbent in an.sc else None)
+        why = ""
+        if w in failed:
+            rr, x = failed[w][0]
+            why = (f" The numerically best configuration, {html.escape(w)} ({total[w]} inputs), fails the guard "
+                   f"{describe(w, rr, x, key, other)}.")
+        if fallback:
+            text = (f"Keep the incumbent <b>{html.escape(chosen)}</b>: no candidate is better on {key} than every simpler "
+                    f"reference and the incumbent with {other} worsening at most {100 * margin:g}%.{why}")
+        elif chosen == w:
+            text = (f"Use <b>{html.escape(w)}</b> ({total[w]} inputs): better on {key} than "
+                    f"{', '.join(map(html.escape, checks(w))) or 'no simpler reference (none exists)'}, with {other} "
+                    f"worsening at most {100 * margin:g}% (upper bound).")
+        else:
+            text = (f"Use <b>{html.escape(chosen)}</b> ({total[chosen]} inputs), which passes the guard against "
+                    f"{', '.join(map(html.escape, checks(chosen))) or 'every reference'}.{why}")
+        if use != chosen:
+            text += f" {html.escape(use)} is equivalent to it on both eC and J with fewer inputs ({total[use]})."
+        x = an.compare(use, incumbent) if use != incumbent and incumbent in an.sc else None
+        r["vs_incumbent_use"] = x
+        r["tradeoff_vs_incumbent"] = bool(x) and any(x[m]["status"] == "worse" or x[m]["hi"] > margin
+                                                     for m in ("eC", "J"))
+        if x:
+            text += (f" Against {html.escape(incumbent)} (incumbent): eC RMSE {pct(x['eC']['point'])} "
+                     f"[{pct(x['eC']['lo'])}, {pct(x['eC']['hi'])}], J {pct(x['J']['point'])} "
+                     f"[{pct(x['J']['lo'])}, {pct(x['J']['hi'])}] — {badge(x['answer'])}.")
+            if r["tradeoff_vs_incumbent"]:
+                worse = [m for m in ("eC", "J") if x[m]["status"] == "worse" or x[m]["hi"] > margin]
+                text = (f"<span class='worse'>⚠ Trade-off against {html.escape(incumbent)}: "
+                        f"{' and '.join(worse)} may worsen by more than {100 * margin:g}%.</span> " + text)
+        r["text"] = text
+        rec[key] = r
+    return rec
 
 
 def change_text_of(registry, by_id, c):
