@@ -16,7 +16,11 @@ Stages (config/fft_ablations.json):
   B-int  8 extra arms completing four 2x2 interaction comparisons;
   B-comb the lowest-eC and lowest-J block per channel (C incl. M0, R) from A/B-int, all22 + every non-empty
          subset of those blocks (<= 15, existing ones reused);
-  C      for each distinct eC/J-winning Fourier set F: all22 + {energy, radial, energy+radial} with and without F.
+  C      for each distinct eC/J-winning Fourier set F: all22 + {energy, radial, energy+radial} with and without F,
+         and the same contexts with the original sets (context_references: C0+R0, C0, R0), so the redesign is
+         tested against the original features inside the final model; plus context_additions: the original C0+R0
+         together with each winner (column union), so "does the redesign add to the original?" is answered too.
+         Adding these to a finished run fits only them.
 Share columns (S.*, peak.k*, patch.k*) enter as z of the log share against the TRAINING controls (mask 0); all
 other columns directly. Configurations whose complete train and validation input matrices are byte-identical to an
 already fitted one are recorded as aliases and not refitted.
@@ -320,15 +324,25 @@ def run(a):
             if image is None:
                 print("Stage C skipped: no --image-train/--image-val tables", flush=True)
             else:
-                todo = [(ctx, None) for ctx in recipes["context_sets"]] + \
-                       [(ctx, w) for w in winners for ctx in recipes["context_sets"]]
-                for i, (ctx, w) in enumerate(todo):
-                    cols = [] if w is None else (recipes["by_id"][w]["columns"] if w in recipes["by_id"]
-                                                 else runner.registry[w]["definition"]["columns"])
-                    cid = ctx if w is None else f"{ctx} + [{w}]"
+                refs = [r for r in recipes.get("context_references", []) if r not in winners]
+                add = recipes.get("context_additions", {})                # original + winner, union of columns
+                todo = [(ctx, None, None) for ctx in recipes["context_sets"]] + \
+                       [(ctx, w, None) for w in winners for ctx in recipes["context_sets"]] + \
+                       [(ctx, r, None) for r in refs for ctx in recipes["context_sets"]] + \
+                       [(ctx, w, add["base"]) for w in winners if w != add.get("base") for ctx in add.get("contexts", [])]
+
+                def columns(w):
+                    return recipes["by_id"][w]["columns"] if w in recipes["by_id"] else runner.registry[w]["definition"]["columns"]
+                for i, (ctx, w, base) in enumerate(todo):
+                    cols = [] if w is None else columns(w)
+                    if base:
+                        cols = list(dict.fromkeys(columns(base) + cols))
+                    f = f"{base} + {w}" if base else w
+                    cid = ctx if w is None else f"{ctx} + [{f}]"
                     got = runner.ensure(cid, dict(context=ctx.split("+"), columns=cols),
-                                        dict(stage="C", channel="CR" if w else "", context=ctx, fourier=w,
-                                             change=f"all22 + {ctx}" + (f" + Fourier set {w}" if w else " (no Fourier)")),
+                                        dict(stage="C", channel="CR" if w else "", context=ctx, fourier=f,
+                                             reference=w in refs and not base, adds_to=base,
+                                             change=f"all22 + {ctx}" + (f" + Fourier set {f}" if w else " (no Fourier)")),
                                         len(todo) - i - 1)
                     if got is not None:
                         stages["C"].append(cid)

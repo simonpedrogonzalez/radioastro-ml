@@ -905,5 +905,16 @@
   "energy",
   "radial",
   "energy+radial"
- ]
+ ],
+ "context_references": [
+  "C0+R0",
+  "C0",
+  "R0"
+ ],
+ "context_additions": {
+  "base": "C0+R0",
+  "contexts": [
+   "energy+radial"
+  ]
+ }
 }

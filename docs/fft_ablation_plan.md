@@ -1,6 +1,6 @@
 # Fourier-feature ablations: decisions first
 
-Status: revised after code/design review, 2026-11-30. **Implemented (§8). Both audits are addressed. The §9 radial revision passes its fixed gate 22/22, including the true shortest- and longest-baseline peaks. Local smoke passed. CHPC run not launched: it needs the 3-source CASA check first.**
+Status: core implementation and the completed `fft-ablations-v1` campaign report are available. **Visual explanation report requested 2026-12-01: specified in §10, not implemented yet.** The §9 radial revision passes its fixed gate 22/22; its boundary-sensitivity limitation remains reported separately. Older synced HTML can predate the reviewed recommendation rules; regenerated reports must identify their reporting-code version.
 
 ## 1. Scope and changes from the first draft
 
@@ -83,6 +83,8 @@ Show eC<0.1 and eC>1 slices, all other targets, and per-source changes beside th
 
 One HTML report and CSV/JSON, with individual versions, interactions, block combinations, and final image-block checks. Every row: recipe ID, plain-language change, comparator, channels, feature count, **eC RMSE, J**, both ranks, mean over seeds, seed range, and deltas. Never rank by ensemble predictions while displaying mean per-seed scores.
 
+Add a prominent **“Start here: what the FFT tests mean”** link to the visual companion specified in §10. Link each recipe name to its explanation and illustrated matched comparison.
+
 `ml.multitask.raw_losses` already saves:
 
 `J = L_d_scaled + L_y_scaled + L_b + L_p_scaled + L_eD_scaled`
@@ -157,8 +159,8 @@ Tables must carry feature version 2. Expected cost: extraction about 0.8 s/case/
 
 Implementation decisions and deviations:
 - **Report:** opens with an answer box per objective (eC, J). Each box gives the best configuration over **every** complete configuration (all22 only, every Fourier set, and the final energy/radial sets), its improvement vs all22 (eC RMSE on all rows and on eC > 1, plus J), stability under single-source omission, the recommendation, and the best Fourier-only set.
-  - **Recommendation rule (§4):** the winner is used only if it is "better" than every simpler *reference* (B, C0+R0, energy, radial, energy+radial). Otherwise the simplest reference it does not beat is kept. A simpler configuration of any kind replaces the winner only if it is "same" on both eC and J.
-  - **The incumbent C0+R0 is always a comparator, whatever its input count.** The recommended configuration is reported against it on eC and J. If either metric is "worse" or may worsen by more than 1%, the recommendation leads with a "⚠ Trade-off against C0+R0" flag.
+  - **Recommendation rule (§4; updated after review):** a proposed change must improve the lead metric with support, while the other metric's upper uncertainty bound allows at most 1% worsening, against every simpler reference and the incumbent regardless of feature count. Apply the guard to fallback candidates too; keep the incumbent if no candidate passes. An equivalent smaller set can replace the status quo when both intervals lie within ±1%.
+  - **The incumbent C0+R0 is always a comparator, whatever its input count.** Keep numerical eC/J winners visible even when they fail the recommendation guard. Explain trade-offs explicitly; a warning does not make a failing candidate an approved recommendation.
   - **Leaderboard columns:** eC RMSE (all), its improvement vs all22, eC RMSE (eC > 1), its improvement vs all22, J and its improvement vs all22. Improvement is positive when better and comes with a 95% interval and a verdict. The CSV keeps signed change (`*_rel_vs_B`, negative = better).
   - **All outputs** are reported for every configuration, in the report and in `all_metrics.csv`, following the §5 table: including the eC < 0.1 / eC > 1 RMSE slices, and active-row MAE for dirty_amp/phase/noise. Then one table of every controlled comparison with a plain answer (Yes / No difference / Worse / Trade-off / Inconclusive, §4 rules), the leaderboard with a forest plot against B, the 2x2 interaction grids, combinations with leave-one-block-out, the image-block check, finalist slices, all outputs, per-source changes and checks.
 - **Peaks:** a cell is a peak if it is >= its 8 neighbours (periodic) on the support-clipped plane read from each cell's Hermitian representative (exactly symmetric). Plateaus are labelled with periodic 8-connectivity and represented by their smallest canonical index, so a plateau crossing the plane edge and its conjugate image count as one peak. Suppression stamps radius-3 disks around each accepted peak and its conjugate (periodic), which is equivalent to the distance rule.
@@ -170,6 +172,14 @@ Implementation decisions and deviations:
   - The registry is rebuilt on every run, in stage order. Aliases (byte-identical matrices) only point to fits completed in that run, so a partial `--report-only` never references missing predictions.
 - **CASA backend:** `ia.fft` = `fftshift(fft2(ifftshift(x)))`, unnormalized, phase origin at pixel n//2. It works from single-precision pixels even for a double image, so both backends receive the same float32-rounded pixels. Local result: 12/12 pass (6 synthetic + 6 real planes of 0449+113), power agreement 1e-15, features 6e-13. Keys that depend on which cell ranks first are reported, not tested, when the top cells tie exactly; that happens only for synthetic flat spectra. A rotated WCS cannot be represented on CASA's UV axes, so its coordinates are reported only.
 - **Local smoke** (1-source dataset split into 5 fake sources, placeholder CLEAN2 columns, in memory only): every stage, resume and the report ran. Its scores mean nothing. With one control, every share z is NaN, and the alias check correctly merged the resulting identical matrices.
+
+### 8.1 Addendum (2026-12-01): original Fourier sets inside the final model
+
+The first run tested the winning redesigned set F on top of energy/radial but never the original features there, so "does the redesign beat simply keeping C0+R0?" was unanswered (all22 + F vs all22 + C0+R0 was unclear: eC −4.8% [−9.8%, +1.7%]). Stage C now also fits each context (energy, radial, energy+radial) with `context_references` = C0+R0, C0, R0 (9 configurations). `context_additions` also fits energy+radial + [C0+R0 + F] (column union; one fit per distinct winner, here 1), asking whether anything from the redesign adds to the original features. Report §5 adds "Does the redesign beat the original Fourier features?" (F instead of, and added to, C0+R0 in the same context); the context + original sets are references in the recommendation guard. Rerunning the same command on the finished output fits only these 10 (all other fits are reused by key); the report is rewritten.
+
+```
+bin/submit ml-cpu python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --jobs 8
+```
 
 ## 9. Fix the radial correction before evaluating it
 
@@ -227,3 +237,80 @@ Keep these fixtures and thresholds fixed while correcting the estimator. If it f
   - a global quadratic or cubic trend plus local-linear on the residuals
 
   None improves the boundary on both envelopes. The global-trend variant helps the quadratic envelope only because it matches that shape, and is worse on the knee.
+
+## 10. Visual explanation report: what each FFT test actually does
+
+**Deliverable:** `ml/runs/fft-ablations-v1/explainer.html`, linked from the results report and from its recipe IDs. Use short explanations and annotated SVG/PNG figures that also work offline. The reader should understand the inputs, see what changes in the Fourier plane, and then interpret the validation comparison. This is a reporting addition: reuse completed fits and predictions; no new ML sweep.
+
+### 10.1 Decode the names before showing rankings
+
+Start with a small diagram: **model/residual image → mean removal and optional window → complex FFT → power → optional support/correction → selected cells or peaks → features → eC/J predictions**. Show the PSF joining at the support/correction step. Define a Fourier cell as one pixel of the frequency map. The central cell is the mean/DC term; opposite cells form a conjugate pair and are counted once. Image Fourier radius measures spatial frequency; it is different from distance from the source in the image-space radial features.
+
+Generate the exact recipe index, feature counts and comparators from the **completed run's saved definitions**, checked against `config/fft_ablations.json`. Every recipe and combination in the leaderboard needs an entry. Expand abbreviations in titles; keep the ID in parentheses for cross-reference.
+
+| Name | Explain it in ordinary language |
+|---|---|
+| `B`, `all22` | The 22 existing inputs, with no added FFT features. The current report has **B, not B0**; do not invent a B0 recipe. |
+| `C`, `R`, `M`, PSF | C = CLEAN component model convolved with the restoring beam; R = residual image; M = unconvolved component model; PSF = response to a point source. C is not the restored image C+R. |
+| `C0`, `R0`, `C0+R0`, `M0` | Original eight FFT features from the named image: six concentration shares plus two geometry values. `0` means the original recipe. C0+R0 adds both eight-feature blocks to all22. |
+| `conc` | How much total Fourier power lies in the strongest cells: top 1/3/10/30 and top 0.1%/1%. These are ranked cells, which can be neighbours in one broad peak. |
+| `geom` | Two numbers: frequency of the strongest cell in cycles per beam, and how strongly the power aligns along one axis. It is not a reconstruction of the antenna layout. |
+| `k`, `pct` | Four concentration cutoffs: fixed cell counts 1/3/10/30, or fractions 0.1/0.3/1/3%. Both retain the original geometry values. |
+| `peak`, `patch` | `peak` sums the heights of distinct local maxima. `patch` sums power in small neighbourhoods around those same maxima. Both retain the original geometry values. |
+| `win`, `kwin`, `patchwin` | Apply a Tukey image-edge taper, then calculate the corresponding original/cell/patch features. Explain the trade-off: fewer edge discontinuities, but broader Fourier peaks. |
+| `Rmask` | Keep cells with normalized PSF power D≥0.001; rank unchanged residual power on that support. Masking itself can change the selected maximum. |
+| `Rhalf`, `Rq`, `Rqwin` | Rank residual power divided by √D or D; `Rqwin` also windows image/PSF and floors its windowed denominator on the fixed original support. Show what gets amplified near weak PSF support. These are power ratios, not complex FFT division or established noise whitening. |
+| `Rscore`, `Rbg`, `Rqscore`, `Rqbg` | Summarize raw log power, or excess above its fitted radial background; `q` uses PSF-divided power first. All use the same six summaries T and common valid cells. T ranks **cells**, not distinct local maxima. |
+| `+H` | Also supply the removed background's level and scatter at four radial locations: eight extra numbers. It adds context without changing the already selected cells or peaks. |
+| `dir` | Add two directional summaries: alignment of the ten strongest distinct peaks and a fourth angular harmonic sensitive to fourfold structure. These are distinct from the new image-space radial-Fourier campaign. |
+| `Rcontext` | Rmask plus five descriptions of PSF/support coverage. It supplies context without dividing the residual power. |
+| `&`, `+`, `energy`, `radial` | Explain combinations by expanding their blocks and deduplicated columns. Energy means image amplitudes; radial means image annuli. Some combinations join two descriptions of the same image; they do not apply one correction after another. |
+
+Explain two different normalizations separately: **control-standardized log-share** compares a feature with training controls; **radial excess z** compares a Fourier cell with neighbouring radii in the same case. Display readable shares such as “40% of power”, then the exact log-share/model-input value. In formulas, `a=log10(max(P/sum(P),1e-12))`, `z=(a−background)/max(scatter,0.05)`. Rq's code divides by unnormalized PSF power; the constant PSF-peak factor cancels in normalized shares, so the D notation gives the same ranked/share features.
+
+### 10.2 One amplitude-corrupted antenna: show the known cause and the observed peaks
+
+Use **one fixed training observation and a matched control**, chosen before looking at validation performance: same sky, UV samples, flags, imaging weights, grid and imaging settings. Prefer an existing amplitude-only case with recorded antenna ID/name and gain. Otherwise make one diagnostic copy with one antenna at **gain 1.5 (+50%)**, other gains unity and no phase error, using the current corruption framework. Reuse the [single-antenna example](single_amp_vs_phase_corruption_simulation_plan.md) where compatible. Record injection order and use the same noise realization; if gains multiply existing noise, state that and keep it out of the signal-only reference. No amplification search to obtain a favourable-looking example.
+
+**Three overlays with different meanings are required:**
+
+1. **Affected measurements:** UV tracks for baselines containing that antenna, using each channel's wavelength and actual flags. A bad antenna affects many baselines; tracks are not automatically a list of isolated peaks.
+2. **Expected signal-only response:** with known simulated sky visibilities, compute `ΔV_pq=(g_p conjugate(g_q)−1)Vsky_pq`. Apply the same fixed imaging operator to ΔV, retaining the observation's gridding/Briggs weights and normalization. Fourier-transform that dirty-error image with the same preprocessing as the displayed arm. This supplies independently predicted structure after the image boundary/window, rather than assuming every affected UV sample becomes an FFT maximum. This construction follows the measurement and imaging operators described in [CASA calibration](https://casadocs.readthedocs.io/en/stable/notebooks/synthesis_calibration.html) and [CASA imaging](https://casadocs.readthedocs.io/en/stable/notebooks/synthesis_imaging.html).
+3. **Measured feature selections:** mark the actual ranked cells or distinct peaks from C and R. Also show control versus corrupted images and their differences, computed in physical units before applying one common display scale. CLEAN redistributes the error between model and residual; the signal-only dirty response is not an exact oracle for their separate peaks. Label their agreement as a diagnostic, not antenna-detection accuracy.
+
+Include a tiny single-fringe fixture first, where the two conjugate Fourier peaks have exactly known coordinates. Use it to teach the image/FFT relationship and verify axes, sign, conjugacy and peak overlays. Then show the actual antenna case. In the linear diagnostic, compare the predicted dirty error with the paired dirty-image difference; diagnose any mismatch before calling the reference “expected”. Retain a noiseless reference when the injection also scales noise.
+
+For the antenna case, show full UV coverage in grey, affected tracks in orange, predicted response contours/stars in green, and measured selections as numbered circles. Display both conjugate partners, but use one filled and one hollow marker and count the pair once. The legend must distinguish tracks, predicted maxima and measured maxima. Never label peaks selected from the corrupted image itself as independent ground truth. If the paired MS, gain record or known sky is unavailable, mark the truth overlay pending; the synced HTML mirror alone cannot supply it.
+
+### 10.3 Required figures, in reading order
+
+Use the same case and crop throughout, with clear colour bars and no more than four main panels per figure. Use shared display limits for comparable quantities; label different units when comparing power, normalized weights and z. Provide a full-field view plus a zoom containing the peaks. Missing support is grey, not zero. Display top ten selections by default, with ranks and a compact top-1/3/10/30 summary.
+
+| Figure | What it must show and explain |
+|---|---|
+| **1. From antenna error to image and FFT** | The single-fringe fixture, then the paired antenna-case C/R images, affected UV tracks, predicted dirty-error power and measured selections. A small caption identifies the antenna, gain, source and imaging weighting. Put M versus C in a linked inset to explain restoring-beam smoothing and M0. |
+| **2. Cells, peaks and patches** | On the identical spectrum, mark the strongest cells, distinct peak centres, and patch pixels separately. Draw the 3-pixel suppression radius and the actual radius-1 patch: centre plus four neighbours. Show a broad peak whose neighbouring cells fill several top-k slots, versus distinct peaks. Plot the three cumulative power-share curves; include peak count and the rule when fewer than k peaks exist. |
+| **3. Concentration versus geometry** | A ranked-power curve for concentration; a frequency-radius arrow and angular power plot for geometry. Small ideal examples with comparable total power distinguish diffuse/isotropic, one-axis and fourfold patterns. Explain cycles per beam, the 0–1 axial concentration, and why the fourth harmonic can detect structure missed by the second. Mark a Fourier-vector direction separately from its perpendicular image fringes. |
+| **4. Windowing** | Plot the Tukey edge profile and the image before/after tapering; compare their spectra with selected peaks overlaid. Annotate reduced edge leakage and any broadened/weakened peak. Compare C0/Cwin and R0/Rwin, then the existing cell/patch × window four-arm examples. Apply the same window to the expected-response diagnostic. |
+| **5. PSF support and division** | Show normalized PSF power with the 0.001 support contour, then raw/masked, half-divided and fully divided residual spectra on matched support. Mark peaks that disappear, move in rank, or are promoted near small denominators. Include retained-cell fraction, discarded raw power, minimum used denominator and the windowed-floor count. Explain Rcontext's five numbers alongside this figure. |
+| **6. Radial correction and H** | Scatter log power against log Fourier radius; draw the fitted background, scatter band and the four H sampling locations. Under it, show raw log-power and z maps with the highest-ranked cells and their changed ranks. Mark unsupported gaps and H values explicitly. Compare Rscore/Rbg and Rqscore/Rqbg on the common mask. For +H show the extra eight inputs; the spectrum itself is unchanged. |
+| **7. Boundary sensitivity** | Show the shortest, interior and longest supported radii on a spectrum and on its radial profile. Illustrate the old false endpoint excess on a smooth spectrum, then one noisy injected-peak success and one failure for the current fit, with known background/peak marked. Add paired bars or a dot chart of estimator versus known-background recovery counts from the existing 20-seed diagnostic, for both curved and knee backgrounds. |
+| **8. Connect the pictures to the ML result** | For each change, show its actual matched comparator and small eC/J percentage-change plots with uncertainty and a zero line. Then expand the winning combination, including the existing energy/radial blocks, and show each saved leave-one-block-out comparison. A visually clearer peak is not sufficient evidence of better prediction. |
+
+Every illustrated comparison gets four short captions: **“What changed”, “What stayed fixed”, “What happened to the selected peaks/features”, “What the validation result supports”.** Geometry-only, concentration-only, +H and context recipes select or add descriptors; do not manufacture a different corrected spectrum for them. For Rscore/Rbg, optional local-maximum overlays are explicitly diagnostic: the fitted features use top cells, not that peak finder. Reuse `distinct_peaks`, `patch_cells`, `radial_pair` and the actual window/support logic instead of drawing selections with a second implementation.
+
+### 10.4 Explain “boundary sensitivity” without specialist shorthand
+
+Use this wording as the starting point: **“Near the shortest and longest sampled Fourier radii, the background fit has neighbours mainly on one side. It can absorb part of a real peak, or misestimate the background, and change which peak ranks first.”** This is a boundary of supported Fourier radius, distinct from the image-edge leakage tested by windowing. More angular samples or a taper does not automatically resolve it.
+
+Define the diagnostic literally: a synthetic cell and its conjugate are amplified **10× in power**, and success requires the injected cell to have the highest z and exceed the corresponding no-peak maximum. This is not a tenfold antenna-gain injection. The “oracle” knows the synthetic background and scatter; it is a reference diagnostic unavailable for real unknown corruption. Show counts out of 20, numeric radii and the fixed seed set; choose the displayed success/failure deterministically and identify its seed. If a category has no failure, say so.
+
+Explain why **22/22 correctness checks passing and less-than-20/20 recovery can coexist**: the first is the fixed numerical gate, the second tests sensitivity across additional noisy realizations. Load the counts from the run's diagnostic JSON, not manually copied text. Do not present these small-sample counts as antenna-detection probabilities or a new pass/fail threshold. The radial-background idea is inspired by [GRIDflag §2.1](https://arxiv.org/pdf/1711.00128#page=3); this image-FFT adaptation neither removes short baselines nor performs GRIDflag visibility flagging. Likewise PSF division is not a demonstrated correction for Briggs noise variance.
+
+### 10.5 Implementation and acceptance
+
+- Add a small `scripts/report_fft_explainer.py` using the existing feature and diagnostic functions, and link its output from `ml/fft_ablation_report.py`. Cache the chosen case's maps, masks, selected coordinates, patches and profiles once. Use Matplotlib or equivalent scientific plotting; plots must be generated from the arrays, not schematic guesses about measured peaks.
+- Save a compact `explainer.json` with case/control IDs, antenna/gain, input and code hashes, imaging settings, plotted arrays/coordinates or their artifact paths, and recipe-to-figure links. Keep noise-free truth and corruption metadata confined to diagnostics; never append them to ML features or select examples using validation labels.
+- The saved run's recipe/code definitions govern the illustrations. If the currently checked-out code differs, identify the mismatch and use the matching version before labelling plots as that experiment. Report old versus regenerated recommendation versions explicitly while preserving original scores.
+- Reuse the completed campaign's metrics and prediction files. No retraining, Briggs sweep, new backend campaign or extra noise-realization campaign. If required products are missing, generate only the one matched diagnostic pair and its linear truth response; do not silently substitute a different imaging setup. Generate on CHPC where the full products live, then sync HTML/assets; do not edit the read-only report mirror.
+- Accept when every displayed ID/alias and combination has a plain-language explanation; the antenna example distinguishes known affected tracks from expected and measured peaks; overlaid selections reproduce the saved feature values; the boundary figure reproduces the existing diagnostic; and every performance claim names its matched comparator with eC/J uncertainty. A reader should be able to explain **C0 versus Cpeak versus Cpatch, Rmask versus Rq, Rscore versus Rbg versus +H, and the boundary limitation** without opening Python.

@@ -328,7 +328,8 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
     def winner(key, pool):
         return min(pool, key=lambda c: (an.point[c][key], total[c], c)) if pool else None
     incumbent = "C0+R0" if "C0+R0" in sc else "B"
-    references = [c for c in dict.fromkeys(["B", incumbent, *recipes.get("context_sets", [])]) if c in sc]
+    originals = [c for c in stages["C"] if registry[c].get("reference")]   # context + original C0/R0 sets
+    references = [c for c in dict.fromkeys(["B", incumbent, *recipes.get("context_sets", []), *originals]) if c in sc]
     rec = recommend(an, ids, total, references, incumbent, margin)
     for key in rec:
         rec[key]["fourier_winner"] = winner(key, fourier)
@@ -381,11 +382,19 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
                 loo.append(dict(an.compare(w, by_set[rest], f"Does {b} add value inside {w}? ({key}-best combination)")))
 
     # Stage C.
-    ctx = []
+    ctx, vs_orig = [], []
     for c in stages["C"]:
         r = registry[c]
-        if r.get("fourier"):
-            ctx.append(an.compare(c, r["context"], f"Fourier set {r['fourier']} on top of all22 + {r['context']}"))
+        x = an.compare(c, r["context"], f"Fourier set {r['fourier']} on top of all22 + {r['context']}") \
+            if r.get("fourier") else None
+        if x:
+            ctx.append(dict(x, original=bool(r.get("reference"))))
+        if r.get("fourier") and not r.get("reference"):
+            for o in originals:                                   # against the original pair, same context
+                if registry[o]["context"] == r["context"] and registry[o]["fourier"] == incumbent:
+                    vs_orig.append(an.compare(c, o, (f"Does {r['fourier'][len(incumbent) + 3:]} add to the original "
+                                                     if r.get("adds_to") else f"Redesigned {r['fourier']} instead of "
+                                                     "the original ") + f"{incumbent}, on top of all22 + {r['context']}?"))
 
     # Finalists: slices, all outputs, per-source.
     finalists = []
@@ -432,12 +441,12 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
 
     summary = dict(seeds=seeds, bootstrap=boots, margin=margin, incumbent=incumbent, selection=selection,
                    recommendation={k: {x: v for x, v in r.items()} for k, r in rec.items()},
-                   leaderboard=lead, comparisons=all_comps, interactions=inter, leave_one_out=loo, context=ctx,
+                   leaderboard=lead, comparisons=all_comps, interactions=inter, leave_one_out=loo, context=ctx, context_vs_original=vs_orig,
                    omission=omit, finalists=finalists, all_metrics=flat, slices=slice_rows,
                    target_scales_identical=len(scales) == 1, seconds=seconds, backend_check=backend,
                    radial_check=radial)
     (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
-    write_csv(output, lead, all_comps + loo + ctx, flat)
+    write_csv(output, lead, all_comps + loo + ctx + vs_orig, flat)
     page = render(summary, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf)
     (output / "report.html").write_text(page)
 
@@ -594,10 +603,16 @@ def render(s, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf
                      + (f"<br><b>Best Fourier set alone (all22 + Fourier):</b> {html.escape(fw)} — "
                         f"{html.escape(change_text_of(registry, by_id, fw))}. {vs_b(fw)}." if fw else "") + "</li>")
     ctx = [c for c in s["context"] if c]
-    if ctx:
-        yes = [c for c in ctx if c["answer"] == "Yes"]
-        items.append(f"<li><b>With the energy/radial blocks:</b> the Fourier winner helps in {len(yes)} of {len(ctx)} "
+    new = [c for c in ctx if not c.get("original")]
+    if new:
+        yes = [c for c in new if c["answer"] == "Yes"]
+        items.append(f"<li><b>With the energy/radial blocks:</b> the Fourier winner helps in {len(yes)} of {len(new)} "
                      "image-block contexts (§5).</li>")
+    vo = [c for c in s.get("context_vs_original", []) if c]
+    if vo:
+        yes = [c for c in vo if c["answer"] == "Yes"]
+        items.append(f"<li><b>Redesign vs the original Fourier features</b> (same image blocks): better than C0+R0 "
+                     f"alone in {len(yes)} of {len(vo)} comparisons, replacing it or added to it (§5).</li>")
     if items:
         P.append(f"<div class='answer'><h2>Answer</h2><ul>{''.join(items)}</ul><p class='note'>“Better” needs ≥ "
                  f"{100 * m:g}% improvement with the whole 95% interval below zero; “same” means the interval lies "
@@ -667,9 +682,15 @@ def render(s, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf
             P.append(table(COMP_HEAD, comparison_rows(s["leave_one_out"]), left=2))
     # 5. Context
     if ctx:
-        P.append("<h2>5. On top of the energy and radial image blocks</h2><p class='note'>The same Fourier winner added "
-                 "to all22 + energy / radial / both, against the matching set without it.</p>")
+        P.append("<h2>5. On top of the energy and radial image blocks</h2><p class='note'>Each Fourier set (the "
+                 "winner and the original C0+R0, C0, R0) added to all22 + energy / radial / both, against the matching "
+                 "set without it.</p>")
         P.append(table(COMP_HEAD, comparison_rows(ctx), left=2))
+        if vo:
+            P.append("<h3>Does the redesign beat the original Fourier features? (same image blocks)</h3><p class='note'>"
+                     "Each winning redesigned set instead of, and added to, the original C0+R0 inside the same final model "
+                     "(C0 and R0 alone are in the table above). Negative = lower error than with C0+R0.</p>")
+            P.append(table(COMP_HEAD, comparison_rows(vo), left=2))
         rows = [[html.escape(r), num(an.point[r]["eC"]), num(an.point[r]["J"])]
                 for r in sorted(stages["C"] + ["B"], key=lambda c: an.point[c]["eC"])]
         P.append("<details><summary>All final configurations ranked (incl. no-Fourier alternatives)</summary>"

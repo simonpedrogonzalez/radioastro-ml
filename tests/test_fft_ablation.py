@@ -222,6 +222,39 @@ class Recommendation(unittest.TestCase):
             self.assertEqual(len(rows), 1 + len(plan))
 
 
+    def test_original_sets_in_the_final_model_are_compared_and_guard_the_winner(self):
+        val = fake_data(200, 8)
+        val["source_ids"] = np.asarray([f"s{i % 8}" for i in range(200)])
+        val["eC"] = val["y_all"]
+        rng = np.random.default_rng(3)
+        recipes = fa.load_recipes()
+        recipes["by_id"] = {c["id"]: c for c in recipes["configs"]}
+        self.assertEqual(recipes["context_references"], ["C0+R0", "C0", "R0"])
+        self.assertEqual(recipes["context_additions"], dict(base="C0+R0", contexts=["energy+radial"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            plan = {"B": (.30, 22, None, None), "C0+R0": (.25, 38, None, None), "energy": (.20, 38, None, None),
+                    "energy + [Cpeak]": (.10, 44, "Cpeak", False), "energy + [C0+R0]": (.10, 54, "C0+R0", True),
+                    "energy + [R0]": (.15, 42, "R0", True), "energy + [C0+R0 + Cpeak]": (.12, 60, "C0+R0 + Cpeak", False)}
+            registry = {}
+            for cid, (noise, n, f, ref) in plan.items():
+                fake_fit_folder(out, cid, val, noise, [42, 43], rng)
+                registry[cid] = dict(stage="C" if "energy" in cid else "A", alias_of=None, n_features=n, change=cid,
+                                     channel="", context="energy", fourier=f, reference=ref,
+                                     adds_to="C0+R0" if f and " + " in f else None)
+            stages = {"A": ["B", "C0+R0"], "B-int": [], "B-comb": [], "C": [c for c in plan if "energy" in c]}
+            rep.write(out, recipes, registry, stages, {}, [42, 43], val, boots=200, margin=.01)
+            s = json.loads((out / "summary.json").read_text())
+            # The redesigned set, instead of and added to the original pair, against the pair in the same context.
+            self.assertEqual([(c["candidate"], c["comparator"]) for c in s["context_vs_original"]],
+                             [("energy + [Cpeak]", "energy + [C0+R0]"), ("energy + [C0+R0 + Cpeak]", "energy + [C0+R0]")])
+            self.assertTrue(s["context_vs_original"][1]["question"].startswith("Does Cpeak add to the original C0+R0"))
+            self.assertEqual([c["original"] for c in s["context"]], [False, True, True, False])
+            # A smaller original set in the final model is a reference the winner must beat.
+            self.assertIn("energy + [R0]", s["recommendation"]["eC"]["guard_checked"]["energy + [Cpeak]"])
+            self.assertIn("Does the redesign beat the original", (out / "report.html").read_text())
+
+
 class RecommendationTradeoff(unittest.TestCase):
     def test_tradeoff_against_incumbent_is_flagged_whatever_its_size(self):
         # Review reproduction: a SMALLER set improves eC RMSE over C0+R0 (0.20 -> 0.10) but J becomes much worse.
