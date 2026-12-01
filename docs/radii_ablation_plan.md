@@ -126,7 +126,7 @@ Implemented together with the Fourier companion; no production extraction or tra
 - `scripts/features/polar_geometry.py` handles the shared coordinates.
   - Beam axes come from the case header and must equal the reference beam.
   - The centre is the catalogue position from `reference.json`.
-  - Offsets use the linear tangent plane at that position. The beam geometry must reproduce the stored `rho` to 1e-5 relative; local real data agree to 1e-7.
+  - Offsets use the linear tangent plane at that position. The beam geometry must reproduce the stored `rho` to 1e-4 relative, measured as |r - rho|/(1 + rho). On the full matched-v2 train/val data (121 sources) the worst case is 2.6e-5, about 1e-3 beam at the image edge, from the flat tangent-plane versus spherical offset; near the centre it is ~1e-6. A centring error of one pixel would exceed the tolerance by orders of magnitude.
   - Native-pixel beam statistics use the stored `rho` itself, so the legacy columns are bit-identical.
   - `r_full` is the largest radius whose whole ellipse or disk, plus a √2-pixel bilinear footprint, lies inside valid support and the image. It is used by both plans.
   - The geometry cache is bounded (4 frames).

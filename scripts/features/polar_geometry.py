@@ -79,7 +79,7 @@ def geometry(header, shape, centre, valid, geometry_name, beam=None):
     return _CACHE[key]
 
 
-def case_geometries(planes, centre_radec, reference_beam, rho_tol=1e-5):
+def case_geometries(planes, centre_radec, reference_beam, rho_tol=1e-4):
     """{"beam"|"circ": image geometry, "psf.beam"|"psf.circ": PSF geometry} for one case. Checks that the case
     beam equals the reference beam and that the beam geometry (linear tangent plane at the catalogue position)
     reproduces the stored reference rho (spherical offsets) to rho_tol relative."""
