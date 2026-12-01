@@ -256,3 +256,6 @@ CLAUDE.md
 
 # user-local scratch list of sources
 new_sources.txt
+
+# CASA per-task parameter dumps
+*.last
