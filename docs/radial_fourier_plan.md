@@ -204,8 +204,10 @@ Call this **paper-style, adapted for signed radio images**, not an exact reprodu
 ### Freeze the feature definition
 
 - Reuse C/s and R/s, the current interpolation, radial area weighting, adaptive angles and complete-ring checks. Set edges to `linspace(0.5, r_full, 18)`. Report each bin width in beam units; 17 bins do not imply 17 independent resolved regions. Exclude PSF harmonics here so they cannot account for a claimed C/R gain.
-- Let `u_jm=abs(z_jm)/L1_j`. Compute the ratio after rescaling that ring's samples by their maximum absolute value, avoiding absolute underflow. An exactly zero ring has zero amplitudes and undefined phase; unavailable rings/orders remain missing. Retain the unnormalized radial means, L1, channel Q and intensity scale as controls. On supported rings, `0 <= u <= 2` is an analytic check, not a clipping rule.
-- For phase use `psi=atan2(b,a)=m*theta0`, represented by `(cos(psi),sin(psi))`. Mark phase missing when `abs(z) <= 0.05*Q` of that channel, a threshold frozen before validation selection to suppress weak, unstable directions. Carry the same phase-availability flags in all three angular arms below, including the amplitude-only control. This circular encoding and threshold are explicit adaptations; do not call them the paper's literal scalar-angle PCA.
+Current definition = **feature version 2** (`scripts/features/paper_profiles.py`, `FEATURE_VERSION = 2`; changes from v1 in "§8 post-review fixes"). Q is the channel RMS over its available bins; L1_j is ring j's mean absolute brightness, computed before signed cancellation.
+
+- Let `u_jm=abs(z_jm)/L1_j`. Compute the ratio after rescaling that ring's samples by their maximum absolute value, avoiding absolute underflow. **Faint ring (v2):** when `L1_j <= 1e-6*Q`, the ring's supported amplitudes are set to 0 and its phases omitted (this includes an exactly zero ring); its unnormalized mean and L1 stay in the controls. Unavailable rings/orders remain missing. Retain the unnormalized radial means, L1, channel Q and intensity scale as controls. On supported rings, `0 <= u <= 2` is an analytic check, not a clipping rule.
+- For phase use `psi=atan2(b,a)=m*theta0`, represented by `(cos(psi),sin(psi))`. **Phase (v2):** on a non-faint ring, keep the phase only when `u > 0.05`, i.e. `abs(z) > 0.05*L1_j` (5% of that ring's own mean absolute brightness); otherwise mark it missing. *Version 1* (the CHPC Paper17 results) instead kept phase when `abs(z) > 0.05*Q` of the channel and had no faint-ring cutoff. Both cutoffs (1e-6 Q and 5%) are chosen implementation rules, fixed before validation selection; they are not statistically calibrated reliability tests and do not come from the paper. Carry the same phase-availability flags in all three angular arms below, including the amplitude-only control. This circular encoding and the thresholds are explicit adaptations; do not call them the paper's literal scalar-angle PCA.
 - For each C/R channel and supported order, PCA the 17-value amplitude profile separately. PCA the concatenated cosine/sine phase profile as one 34-value group. Fit training-median imputation and mean centring within each group; keep `min(3, numerical_rank, n_fit_rows-1)` components, without whitening or a validation-tuned variance threshold. Drop all-missing training columns and report retained variance and dimensions. Keep nonangular controls and availability flags outside PCA.
 - Fit preprocessing separately inside each training OOF fold, then refit on full train for validation prediction. Never stack PC coordinates from differently fitted fold bases as if their axes matched. OOF expert predictions remain in target coordinates; any direct PC inputs to the meta-model must use one declared basis fitted on train only. Keep the existing train/val split, targets, J scales, seeds 42–44 and model/tuning budget fixed.
 
@@ -252,8 +254,8 @@ Decisions:
 - **Why a new module instead of extending `radial_fourier.py`:** any edit to the polar extractor's hashed files makes the completed polar tables, and every fit tied to them, refuse to resume. The new table shares the hashed sampling code by import, and its own hash covers `radial_fourier.py`.
 - **Rescaling:** u is computed from the ring's radially averaged angular profile divided by max(max |profile|, L1). Identical to the unscaled ratio in exact arithmetic; it only avoids underflow.
 - **Missing values:**
-  - u is missing for an unavailable bin or an unsupported order, and 0 for an exactly zero ring.
-  - cos/sin are missing when the bin is unavailable, the order unsupported, the ring zero, or |z| ≤ 0.05 Q.
+  - u is missing for an unavailable bin or an unsupported order, and 0 for a faint ring (L1 ≤ 10⁻⁶ Q, which includes an exactly zero ring; see "Post-review fixes").
+  - cos/sin are missing when the bin is unavailable, the order unsupported, the ring faint, or u ≤ 0.05 (v1: |z| ≤ 0.05 Q).
   - `ok` is 1 when the phase is kept, 0 when it is suppressed or the bin is unavailable, and missing for an unsupported order. Columns missing in every training row are dropped as everywhere else.
 - **Arms:**
   - **P0:** log10 s + `paper.*.{valid,mu,L1}` + Q + zero.
@@ -281,14 +283,16 @@ Decisions:
 - **Report §7:**
   - the comparison table and the alternative rule;
   - PCA dimensions and retained variance (full basis and per fold);
-  - table checks (sampling, bin widths, phase kept/suppressed counts, max u);
+  - the amplitude, faint-ring and phase rules of the feature version recorded in the table sidecars (v1 and v2 text differ; a train/val version mismatch is flagged, an absent sidecar states no rule);
+  - table checks (sampling, bin widths, faint-ring counts when the sidecar has them, max u); for v2 the phase cells per channel/order are split into faint ring / weak harmonic / kept, derived from the loaded table and checked against the sidecar totals (combined counts if the recorded floor is absent);
+  - `load_paper` takes the version from the NPZ and rejects a sidecar whose `feature_version` or `code_sha256` differs from it.
   - the representation figure.
   The Answer box gains four §8 bullets: paper vs current, compressed vs raw, phase vs amplitudes, complete model.
 - **Figure:**
   - Source: the first training source with a control and a mask-1 (amplitude-only) row in the same slot.
   - Panels: C and R with the 17 bins over the coarse rings, the signed reconstruction from the stored columns, amplitude and phase profiles with suppressed phases marked, and PCA reconstructions from the full-train table basis.
 
-Checks (`tests/test_paper_profiles.py`, 19 tests):
+Checks (`tests/test_paper_profiles.py`, 19 tests at first implementation, 23 after the post-review fixes):
 - the analytic fixtures above;
 - u ≤ 2 on signed noise;
 - the sampling check passes on a smooth image and fails on an empty aperture;
@@ -303,10 +307,36 @@ Local smoke (1 real source, 85 rows, fake 5 sources for folds):
 - bin width 1.02 beam FWHM;
 - every u ≤ 2.
 
-Observation from the smoke figure: with the frozen 5% floor most C phases are suppressed, because C's Q is dominated by the bright core. R phases are mostly kept.
+Observation from the v1 smoke figure: with the frozen 5%-of-Q floor most C phases were suppressed, because C's Q is dominated by the bright core. R phases were mostly kept.
 
-On CHPC (fits only the ≤ 8 new configurations; everything else in `polar-ablations-v1` is reused):
+### §8 post-review fixes (2026-12-02, feature version 2)
+
+A review of the v1 code found two bugs and two design problems. All four are fixed in feature version 2. The CHPC Paper17 results describe version 1 only; no version-2 production results exist yet. Assessing version 2 requires fresh paper-profile extraction and fitting on CHPC; local extraction and smoke fits verify the implementation, not its performance.
+
+1. **Faint rings (design).** C = model ⊗ restoring beam is computed by FFT, so outside a compact model the rings hold only round-off or negligible beam tails. In the smoke table, 82% of the C rings with a supported order were ~10⁻¹⁶ Q. In those rings |z|/L1 is bounded but meaningless: a real 2×10⁻¹⁸ ring gave u = 0.708, and 0.035 after a negligible perturbation.
+   - **Fix:** a chosen numerical floor on ring brightness, `RING_FLOOR` = 10⁻⁶ Q (Q = channel RMS over its available bins). At or below it, u = 0 and no phase, exactly like a zero ring.
+   - The ring's mu and L1 stay in P0, so faintness itself remains visible to every arm.
+   - The floor sits 10 orders of magnitude above float64 round-off, and such a ring contributes < 10⁻⁶ of the channel RMS.
+   - The sidecar reports the faint-ring counts.
+2. **Preview crash (bug).** For a small aperture, the coarse ring list plus r_full was not increasing (…, 16, 9.52). The levels are now clipped to r_full, sorted and de-duplicated (`ring_levels`).
+3. **Reported PCA input counts (bug).** The builder counted min(3, columns) per group instead of the fitted rank: 351 reported vs 291 actual in a rank-deficient reproduction. Those counts feed the tie-breaks against simpler configurations.
+   - **Fix:** `n_model_inputs` now comes from the full-train `GroupPCA` itself, the same deterministic basis the fit uses.
+   - `profile_pca.fit_set` refuses to run if the registered and fitted counts differ.
+4. **Phase floor (design).** In v1, |z| ≤ 0.05 Q compared an outer ring with the channel RMS. Over 85 real cases of one source it removed 94.3% of the C phases (R: 20.7%), and 2/3 of them even on non-faint rings (L1 > 10⁻⁶ Q).
+   - **Fix:** the floor is now relative to the ring's own brightness. A phase is kept on a non-faint ring when u > 0.05 (|z| > 5% of its L1).
+   - Smoke table (1,445 available rings per channel; 1,122 C rings faint, 0 R): phases suppressed went from 94.3% to 86% for C and from 20.7% to 17% for R.
+   - On non-faint C rings, the suppressed share fell from 67% to about 20%. The remaining C suppression is almost entirely numerically empty rings, which no phase rule can recover.
+   - The amplitude-corrupted preview example now keeps the C m=2 phase.
+
+Checks:
+- 4 new tests: faint-ring gating and round-off stability, the ring-relative floor keeping a phase that the Q floor drops, small-aperture contour levels, and the input count equal to the fitted width with a refused mismatch.
+- `tests/test_paper_profiles.py` + radial + FFT: 70 pass.
+- Smoke: re-extraction passes the sampling check, and the paper and paper-complete stages refit end to end (7 fits, about 2 min). Registered inputs equal `pca.json` for every PCA arm.
+
+On CHPC: the v1 paper tables, the preview and the v1 paper fits must be moved aside first. Extraction refuses an existing output, and the runner never overwrites a fit whose definition changed. S itself is not a paper arm and is reused.
 ```
+cd runs/polar-ablations-v1 && mkdir -p paper-v1 && mv paper_train.npz* paper_val.npz* paper_preview.png* paper-v1/ && cd -
+cd ml/runs/polar-ablations-v1 && mkdir -p paper-v1 && mv configs/P0 configs/P17-* "configs/S + P"* paper-v1/ && cd -
 bin/submit ml-cpu python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-train --output runs/polar-ablations-v1/paper_train.npz --jobs 8
 bin/submit ml-cpu python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-val --output runs/polar-ablations-v1/paper_val.npz --jobs 8
 bin/submit ml-cpu python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-train --preview runs/polar-ablations-v1/paper_preview.png --table runs/polar-ablations-v1/paper_train.npz

@@ -85,6 +85,10 @@ class GroupPCA:
             raise ValueError(f"PCA basis fitted on {self.width} columns, got {X.shape[1]}")
         return np.column_stack([X[:, self.rest]] + [self.scores(X, b) for b in self.bases if b["k"]])
 
+    def n_inputs(self):
+        """Model inputs after compression: passed-through columns plus the components actually kept."""
+        return len(self.rest) + sum(b["k"] for b in self.bases)
+
     def names(self, feature_names):
         f = np.asarray(feature_names).astype(str)
         return np.asarray(list(f[self.rest]) + [f"{b['name']}.pc{i + 1}" for b in self.bases for i in range(b["k"])])
@@ -126,7 +130,7 @@ def fold_local_stage(raw_train, train, val, fitted, jobs, groups, record):
 def transformed(train, val, groups):
     full = GroupPCA(groups).fit(train["X"])
     names = full.names(train["feature_names"])
-    raw = {k: v for k, v in train.items() if k != "pca_groups"}
+    raw = {k: v for k, v in train.items() if k not in ("pca_groups", "n_model_inputs")}
     tr = dict(raw, X=full.transform(train["X"]), feature_names=names)
     va = dict({k: v for k, v in val.items() if k != "pca_groups"}, X=full.transform(val["X"]), feature_names=names)
     return full, raw, tr, va
@@ -135,6 +139,8 @@ def transformed(train, val, groups):
 def fit_set(train, val, out, seeds, jobs):
     groups = train["pca_groups"]
     full, raw, tr, va = transformed(train, val, groups)
+    if "n_model_inputs" in train and int(train["n_model_inputs"]) != tr["X"].shape[1]:
+        raise ValueError(f"Registered {train['n_model_inputs']} model inputs, the fitted basis gives {tr['X'].shape[1]}")
     folds = []
     original = mt.expert_stage
     mt.expert_stage = lambda t, v, fitted, j: fold_local_stage(raw, t, v, fitted, j, groups, folds)

@@ -8,10 +8,16 @@ Odewahn et al. (2002) §2.2–2.3 adaptation, frozen before any fit:
   orders     m = 1..5, kept only below the radial_fourier resolution guard (max_order); other orders are missing.
   amplitude  u_jm = |z_jm| / L1_j, z from the profile rescaled by its maximum absolute value (no underflow);
              L1 = r-weighted mean |x| before signed cancellation (= the paper's mean for nonnegative images).
-             0 <= u <= 2 is an analytic identity and is asserted, never clipped. An exactly zero ring has u = 0.
-  phase      psi = atan2(b, a) = m theta0, stored as cos psi, sin psi; missing when |z| <= 0.05 Q (frozen weak-phase
-             floor; Q = channel RMS over its available bins) or the ring is zero. ok = 1 if the phase is kept, 0 if
-             supported but suppressed/unavailable ring, missing if the order is unsupported.
+             0 <= u <= 2 is an analytic identity and is asserted, never clipped.
+  faint ring L1_j <= 1e-6 Q (Q = channel RMS over its available bins) is below the minimum reliable ring brightness:
+             u = 0 and no phase, exactly like a zero ring. C = model (x) restoring beam is computed by FFT, so rings
+             outside a compact model hold only round-off (~1e-16 Q) or negligible beam tails; their ratio |z|/L1 is
+             bounded but meaningless (a 2e-18 ring gave u = 0.708, and 0.035 after a negligible perturbation). The
+             ring's mu and L1 stay in the controls, so faintness itself remains visible.
+  phase      psi = atan2(b, a) = m theta0, stored as cos psi, sin psi; kept only on a reliable ring with u > 0.05
+             (|z| > 5% of that ring's own L1). v1 used |z| > 0.05 Q, which compares an outer ring with the channel
+             RMS and, for C (Q dominated by the core), suppressed 2/3 of the phases of reliable rings. ok = 1 if the
+             phase is kept, 0 if supported but suppressed/faint/unavailable ring, missing if the order is unsupported.
   controls   per bin valid, unnormalized mean mu and L1; per channel Q and zero flag; r_full and bin width (beam units).
 PSF harmonics are excluded. Columns: paper.{C,R}.r{j}.{valid,mu,L1}, paper.{C,R}.r{j}.m{m}.{u,cos,sin,ok},
 paper.{C,R}.{Q,zero}, paper.{r_full,width}; j = 0..16, m = 1..5.
@@ -24,10 +30,11 @@ import numpy as np
 
 from scripts.features import radial_fourier as rf
 
-FEATURE_VERSION = 1
+FEATURE_VERSION = 2
 N_BINS = 17
 ORDERS = 5
-PHASE_FLOOR = .05
+PHASE_FLOOR = .05          # of the ring's own L1 (u > PHASE_FLOOR)
+RING_FLOOR = 1e-6          # of the channel Q: minimum reliable ring brightness
 GEOMETRY = "beam"
 CHANNELS = ("C", "R")
 U_MAX = 2 * (1 + 1e-9)
@@ -126,10 +133,11 @@ def features(planes, geo, angle_factor=1, radial_factor=1):
             if r is None:
                 continue
             out[f"{b}.mu"], out[f"{b}.L1"] = r["mu"], r["L1"]
+            faint = not r["L1"] > RING_FLOOR * Q                # also an exactly zero ring / zero channel
             for m in range(1, keep[j] + 1):
                 z = r["z"][m - 1]
-                out[f"{b}.m{m}.u"] = float(r["u"][m - 1])
-                if r["L1"] > 0 and abs(z) > PHASE_FLOOR * Q:
+                out[f"{b}.m{m}.u"] = 0. if faint else float(r["u"][m - 1])
+                if not faint and r["u"][m - 1] > PHASE_FLOOR:
                     out[f"{b}.m{m}.cos"], out[f"{b}.m{m}.sin"] = float(z.real / abs(z)), float(z.imag / abs(z))
                     out[f"{b}.m{m}.ok"] = 1.
     return out

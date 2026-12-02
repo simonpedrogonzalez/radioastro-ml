@@ -17,6 +17,7 @@ import numpy as np
 
 from ml import fft_ablation_report as rep
 from ml.compare_val_by_ec import STYLE
+from scripts.features import paper_profiles as pp
 
 STAGES = ("radii", "radii-comb", "harmonics", "harmonics-comb", "combined", "incumbent", "paper", "paper-complete")
 QUESTIONS = {
@@ -234,7 +235,7 @@ def write(output, docs, registry, stages, selection, defs, seeds, val, polar, an
         shutil.copy(paper_fig, assets / "paper_preview.png")
     paper_info = dict(comparisons=paper_comps, selection=selection.get("paper"),
                       pca=pca_summary(output, registry, stages.get("paper", []) + stages.get("paper-complete", [])),
-                      tables={k: paper[k]["info"] for k in ("train", "val")} if paper else None,
+                      tables={k: paper_table_info(paper[k]) for k in ("train", "val")} if paper else None,
                       figure=bool(paper_fig and paper_fig.exists()))
     scales = {json.dumps(an.sc[c]["results"][0]["scale"]) for c in ids}
     summary = dict(seeds=seeds, margin=margin, incumbent=inc, selection=selection, recommendation=rec, leaderboard=lead,
@@ -403,20 +404,123 @@ def render(s, an, registry, stages, val, polar, src_imgs, has_preview):
     return "".join(P)
 
 
+# Amplitude and phase rules of each paper-profile feature version (scripts/features/paper_profiles.py).
+PAPER_RULES = {
+    1: "Normalized harmonic amplitude u = |z| / L1, where L1 is the ring's mean absolute brightness (computed before "
+       "signed cancellation); an exactly zero ring has u = 0. Phase is kept when the harmonic amplitude exceeds 5% of "
+       "the channel RMS: |z| &gt; 0.05 Q, with Q the channel RMS over its available bins. There is no faint-ring "
+       "cutoff.",
+    2: "Normalized harmonic amplitude u = |z| / L1, where L1 is the ring's mean absolute brightness (computed before "
+       "signed cancellation) and Q is the channel RMS over its available bins. Rings whose mean absolute brightness is "
+       "at most one millionth of the channel RMS (<b>faint</b>: L1 ≤ 10⁻⁶ Q) have their harmonic amplitudes set to zero "
+       "and their phases omitted; their unnormalized mean and L1 remain in the controls (P0). In the remaining rings, "
+       "phase is kept when the harmonic amplitude exceeds 5% of that ring's mean absolute brightness: u &gt; 0.05, "
+       "i.e. |z| &gt; 0.05 L1. (Version 1 instead kept phase when |z| &gt; 0.05 Q and had no faint-ring cutoff.)",
+}
+PHASE_COLUMNS = {1: ("Phase kept (|z| &gt; 5% Q)", "Not kept (|z| ≤ 5% Q or zero ring)"),
+                 2: ("Phase kept (non-faint ring, u &gt; 0.05)", "Not kept (faint ring, or u ≤ 0.05)")}
+WHY_MISSING = ("A phase can be absent for three reasons: <b>geometry</b> — the bin is unavailable (incomplete ring) or "
+               "the order exceeds the resolution guard, so u, cos and sin are missing values; <b>faint ring</b> "
+               "(version 2 only) — u = 0 and no phase; <b>weak harmonic</b> — below the 5% cutoff, u is kept but no "
+               "phase. The flag ok = 1 only when the phase is kept. Both cutoffs are chosen implementation rules, not "
+               "statistically calibrated reliability tests, and neither comes from the paper.")
+
+
+def phase_causes(table, info):
+    """Version 2: supported phase cells per channel.order split into faint ring / weak harmonic / kept, from the loaded
+    table (finite u = supported; faint = L1 <= recorded floor x Q; weak = non-faint with ok = 0; kept = ok = 1).
+    None when the table columns or the recorded floor are absent. Raises if the causes do not partition the supported
+    cells or do not reproduce the sidecar's kept/suppressed totals."""
+    rings = (info or {}).get("faint_rings") or {}
+    floors = {d.get("floor_fraction_of_Q") for d in rings.values()}
+    if "X" not in table or len(floors) != 1 or None in floors:
+        return None
+    floor = floors.pop()
+    col = {n: j for j, n in enumerate(table["names"])}
+    X = table["X"]
+    pick = lambda fmt: X[:, [col[fmt.format(j)] for j in range(pp.N_BINS)]]
+    out = {}
+    for ch in pp.CHANNELS:
+        faint_ring = ~(pick(f"paper.{ch}.r{{}}.L1") > floor * X[:, [col[f"paper.{ch}.Q"]]])
+        for m in range(1, pp.ORDERS + 1):
+            key = f"{ch}.m{m}"
+            sup = np.isfinite(pick(f"paper.{ch}.r{{}}.m{m}.u"))
+            ok = pick(f"paper.{ch}.r{{}}.m{m}.ok")
+            faint, kept = sup & faint_ring, sup & (ok == 1)
+            weak = sup & ~faint & (ok == 0)
+            n = dict(supported=int(sup.sum()), faint=int(faint.sum()), weak=int(weak.sum()), kept=int(kept.sum()))
+            if (faint & kept).any() or n["faint"] + n["weak"] + n["kept"] != n["supported"]:
+                raise ValueError(f"paper phase causes for {key} do not partition the supported cells: {n}")
+            rec = ((info or {}).get("phase") or {}).get(key)
+            if rec and (rec["supported_cells"], rec["kept"], rec["suppressed"]) != \
+                    (n["supported"], n["kept"], n["faint"] + n["weak"]):
+                raise ValueError(f"paper phase causes for {key} {n} disagree with the sidecar totals {rec}")
+            out[key] = n
+    return out
+
+
+def paper_table_info(table):
+    """Sidecar diagnostics for the report, with the table's own (authoritative) feature version and, for version 2,
+    the faint/weak/kept breakdown of the phase cells."""
+    info = dict(table.get("info") or {})
+    if table.get("feature_version") is not None:
+        info["feature_version"] = table["feature_version"]    # load_paper has already rejected a disagreeing sidecar
+    if info.get("feature_version") == 2:
+        info["phase_causes"] = phase_causes(table, table.get("info"))
+    return info or None
+
+
+def paper_rules(tables):
+    """The amplitude/phase rules of the feature version(s) the tables were extracted with; never today's by default."""
+    versions = {s: (tables.get(s) or {}).get("feature_version") for s in ("train", "val")}
+    known = {s: v for s, v in versions.items() if v is not None}
+    if not known:
+        return ("<p class='note'>Paper-profile feature version not recorded (no table sidecar), so the amplitude and "
+                "phase rules are not stated here; see docs/radial_fourier_plan.md §8.</p>")
+    rule = lambda v: f"<b>Feature version {html.escape(str(v))}:</b> " + PAPER_RULES.get(v, "no description in this report.")
+    if len(set(known.values())) == 1:
+        v = next(iter(known.values()))
+        where = " and ".join(known) + (" table" if len(known) == 1 else " tables")
+        return f"<p class='note'>{rule(v)} ({where}). {WHY_MISSING}</p>"
+    return ("<p class='note'><span class='worse'>Train and validation paper tables were extracted with different "
+            "feature versions; they do not share one definition.</span></p><ul class='note'>"
+            + "".join(f"<li>{s}: {rule(v)}</li>" for s, v in known.items()) + f"</ul><p class='note'>{WHY_MISSING}</p>")
+
+
+def faint_table(tables):
+    """Faint-ring counts recorded by the extraction sidecar (version 2), so faint-ring suppression is visible apart
+    from the phase-amplitude cutoff."""
+    rows = []
+    for split in ("train", "val"):
+        for ch, d in sorted(((tables.get(split) or {}).get("faint_rings") or {}).items()):
+            rows.append([split, html.escape(ch), d["available"],
+                         f"{d['faint']} ({100 * d['faint'] / max(d['available'], 1):.0f}%)"])
+    if not rows:
+        return ""
+    floor = next(d.get("floor_fraction_of_Q") for s in ("train", "val")
+                 for d in ((tables.get(s) or {}).get("faint_rings") or {}).values())
+    return ("<p class='note'>Faint rings (L1 ≤ " + html.escape(f"{floor:g}") + " Q) among available rings, all rows × 17 "
+            "bins. Every supported phase on a faint ring is omitted regardless of its harmonic amplitude; the phase "
+            "table below counts these together with weak harmonics.</p>"
+            + rep.table(["Split", "Channel", "Available rings", "Faint rings"], rows))
+
+
 def paper_section(pi, an, registry, stages):
     """§7 of the report: paper-style 17-bin profiles and profile PCA (docs/radial_fourier_plan.md §8)."""
     P = ["<h2>7. Paper-style profiles and PCA (Fourier plan §8)</h2>"]
     if not stages.get("paper") and not pi["tables"]:
         P.append("<p class='note'>Not run: no paper-profile tables (python -m scripts.features.extract_paper_profiles).</p>")
         return "".join(P)
+    tables = pi["tables"] or {}
     P.append("<p class='note'>Odewahn et al. (2002) §2.2–2.3, <b>adapted for signed radio images</b>: 17 equal-width "
-             "bins over [0.5, r_full) of the beam geometry, orders 1–5 under the resolution guard, u = |z| / L1 (L1 before "
-             "signed cancellation), phase as cos/sin of atan2(b, a), suppressed when |z| ≤ 5% of the channel Q. P17-amp "
+             "bins over [0.5, r_full) of the beam geometry, orders 1–5 under the resolution guard, normalized harmonic "
+             "amplitude u = |z| / L1, phase as cos/sin of atan2(b, a). P17-amp "
              "and P17-paper replace each amplitude profile (17 values) and each cos/sin phase profile (34 values) per "
              "channel and order by at most 3 train-only PCA scores; inside every OOF fold the basis is refitted on that "
              "fold's training rows. All four arms include P0 and are compared as <b>whole recipes</b>: a difference "
              "cannot be attributed to the 17 bins alone, because normalization, orders and phase representation also "
              "changed. No galaxy ellipses or isophotal cutoff are tested.</p>")
+    P.append(paper_rules(tables))
     sel = pi["selection"]
     if isinstance(sel, dict):
         P.append(f"<p class='note'>Complete model S = {html.escape(sel['S'])}. Optional alternative on S: "
@@ -448,11 +552,29 @@ def paper_section(pi, an, registry, stages):
                          ", ".join(f"{k} {v:.2f}" for k, v in q.items())])
         P.append("<h3>Table checks</h3>" + rep.table(["Split", "Rows", "Sampling check (17 bins; 2× angles, half radial "
                                                       "step)", "Bin width (beam FWHM): min, p10, median, p90, max"], rows))
+        P.append(faint_table(t))
         ph = (t["train"] or {}).get("phase", {})
-        if ph:
+        causes = (t["train"] or {}).get("phase_causes")
+        if causes:
+            pct = lambda a, b: f"{a} ({100 * a / max(b, 1):.0f}%)"
             P.append("<p class='note'>17 bins do not mean 17 independent resolved regions: compare the bin width with "
-                     "the beam (1 FWHM). Phase cells kept (|z| &gt; 5% Q) among supported cells, training rows:</p>"
-                     + rep.table(["Channel.order", "Supported cells", "Phase kept", "Suppressed (weak or zero)", "max u"],
+                     "the beam (1 FWHM). Supported phase cells (available bin, order under the resolution guard; "
+                     "unavailable bins and unsupported orders are excluded), training rows, by cause:</p>"
+                     + rep.table(["Channel.order", "Supported cells", "Omitted: faint ring", "Omitted: weak harmonic "
+                                  "(non-faint ring, u ≤ 0.05)", "Phase kept", "max u"],
+                                 [[k, v["supported"], pct(v["faint"], v["supported"]), pct(v["weak"], v["supported"]),
+                                   pct(v["kept"], v["supported"]),
+                                   "—" if (ph.get(k) or {}).get("u_max") is None else f"{ph[k]['u_max']:.3f}"]
+                                  for k, v in causes.items()]))
+        elif ph:
+            kept, dropped = PHASE_COLUMNS.get((t["train"] or {}).get("feature_version"),
+                                              ("Phase kept", "Phase not kept"))
+            P.append("<p class='note'>17 bins do not mean 17 independent resolved regions: compare the bin width with "
+                     "the beam (1 FWHM). Phase cells among supported cells (available bin, order under the resolution "
+                     "guard), training rows" + (": the faint-ring / weak-harmonic breakdown is unavailable (table "
+                                                "columns or recorded ring floor missing), so both causes are combined"
+                                                if (t["train"] or {}).get("feature_version") == 2 else "") + ":</p>"
+                     + rep.table(["Channel.order", "Supported cells", kept, dropped, "max u"],
                                  [[k, v["supported_cells"], f"{v['kept']} ({100 * v['kept'] / max(v['supported_cells'], 1):.0f}%)",
                                    v["suppressed"], "—" if v["u_max"] is None else f"{v['u_max']:.3f}"]
                                   for k, v in ph.items()]))

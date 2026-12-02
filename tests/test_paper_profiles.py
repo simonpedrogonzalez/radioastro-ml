@@ -105,6 +105,49 @@ class Profiles(unittest.TestCase):
             self.assertEqual(np.isnan(v["paper.R.r8.m1.cos"]), not ok)
             self.assertAlmostEqual(v["paper.R.r8.m1.u"], amp, delta=.01)
 
+    def test_faint_ring_is_not_a_feature(self):
+        g = frame()
+        core = np.exp(-g["r"] ** 2 / .5)                                     # compact model, Q set by the core
+        e = pp.edges(g["r_full"])
+        ring = (g["r"] >= e[12]) & (g["r"] < e[13])
+        for scale, faint in ((2e-18, True), (1e-3, False)):
+            C = np.where(ring, scale * (1 + .7 * np.cos(2 * g["theta"])), core)
+            v, _ = values(C)
+            self.assertGreater(v["paper.C.r12.L1"], 0)                       # the control keeps the brightness
+            if faint:
+                self.assertLess(v["paper.C.r12.L1"], pp.RING_FLOOR * v["paper.C.Q"])
+                self.assertEqual(v["paper.C.r12.m2.u"], 0.)
+                self.assertEqual(v["paper.C.r12.m2.ok"], 0.)
+                self.assertTrue(np.isnan(v["paper.C.r12.m2.cos"]))
+            else:                                                            # weak relative to Q, phase still kept
+                t = np.linspace(0, 2 * math.pi, 4096, endpoint=False)
+                self.assertAlmostEqual(v["paper.C.r12.m2.u"], .7 / np.abs(1 + .7 * np.cos(2 * t)).mean(), delta=.02)
+                self.assertLess(v["paper.C.r12.m2.u"] * v["paper.C.r12.L1"], pp.PHASE_FLOOR * v["paper.C.Q"])
+                self.assertEqual(v["paper.C.r12.m2.ok"], 1.)
+
+    def test_faint_ring_is_stable_under_round_off(self):
+        g = frame()
+        core = np.exp(-g["r"] ** 2 / .5)
+        far = g["r"] > pp.edges(g["r_full"])[10]
+        rng = np.random.default_rng(0)
+        a, b = (values(np.where(far, 1e-18 * rng.normal(size=(N, N)), core))[0] for _ in range(2))
+        for j in range(10, pp.N_BINS):
+            for m in range(1, pp.ORDERS + 1):
+                if np.isfinite(a[f"paper.C.r{j}.m{m}.u"]):
+                    self.assertEqual(a[f"paper.C.r{j}.m{m}.u"], b[f"paper.C.r{j}.m{m}.u"])
+
+    def test_preview_ring_levels_small_aperture(self):
+        levels = xpp.ring_levels([1, 2, 4, 8, 16, None], 9.52)
+        self.assertEqual(levels, [1., 2., 4., 8., 9.52])
+        self.assertEqual(xpp.ring_levels([1, 2, 4], 4.), [1., 2., 4.])
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        g = frame()
+        fig, ax = plt.subplots()
+        ax.contour(g["r"], levels=xpp.ring_levels([1, 2, 16], g["r_full"]))
+        plt.close(fig)
+
     def test_sampling_check_on_the_17_bin_grid(self):
         g = frame()
         smooth = np.exp(-(g["r"] / 3) ** 2) * (1 + .3 * np.cos(2 * g["theta"]))
@@ -260,6 +303,22 @@ class Driver(unittest.TestCase):
         np.testing.assert_array_equal(tr_raw["X"], tr_pap["X"])            # identical raw matrices ...
         self.assertNotEqual(fa.matrix_hash(tr_raw, va_raw), fa.matrix_hash(tr_pap, va_pap))   # ... never aliased
         self.assertLess(tr_pap["n_model_inputs"], tr_pap["X"].shape[1])
+        for tr, va in (built["amp"], built["paper"]):
+            self.assertEqual(tr["n_model_inputs"], ppca.transformed(tr, va, tr["pca_groups"])[2]["X"].shape[1])
+
+    def test_input_count_uses_the_fitted_rank(self):
+        names = list(pp.NAMES)
+        for ch in pp.CHANNELS:                                              # rank-1 and rank-0 amplitude profiles
+            for j in range(pp.N_BINS):
+                self.paper["train"]["X"][:, names.index(f"paper.{ch}.r{j}.m1.u")] = np.arange(30) * (j + 1)
+                self.paper["train"]["X"][:, names.index(f"paper.{ch}.r{j}.m3.u")] = .5
+        tr, va = self.b.build(dict(paper=dict(arm="amp")))
+        fitted = ppca.transformed(tr, va, tr["pca_groups"])[2]["X"].shape[1]
+        cap = tr["X"].shape[1] - sum(len(i) for _, i in tr["pca_groups"]) + 3 * len(tr["pca_groups"])
+        self.assertEqual(tr["n_model_inputs"], fitted)
+        self.assertEqual(cap - fitted, 2 * (2 + 3))                         # m1: 1 PC not 3; m3: 0 PCs not 3
+        with self.assertRaises(ValueError):
+            ppca.fit_set(dict(tr, n_model_inputs=cap), va, None, [42], 1)
 
     def test_definitions_and_alternative_rule(self):
         d = ra.paper_definition("paper", self.paper)
@@ -286,6 +345,200 @@ class Driver(unittest.TestCase):
             self.assertIn(c["candidate"], ids)
             self.assertTrue(c["vs"] in ids or c["vs"] in ("H3", "AP"))
         self.assertEqual(doc["complete_model"]["mandatory"], ["P0", "P17-paper"])
+
+
+def sidecar(version, faint=True):
+    """Minimal extraction sidecar as written by extract_paper_profiles (faint_rings only from version 2 on)."""
+    info = dict(feature_version=version, rows=85, bin_width_quantiles=dict(min=1., median=1.02, max=1.1),
+                sampling_check=dict(passed=True, sources=dict(s0=dict(passed=True, worst_fraction_of_tolerance=.015))),
+                phase={"C.m1": dict(supported_cells=1445, kept=200, suppressed=1245, u_max=1.2)})
+    if faint:
+        info["faint_rings"] = dict(C=dict(available=1445, faint=1122, floor_fraction_of_Q=pp.RING_FLOOR),
+                                   R=dict(available=1445, faint=0, floor_fraction_of_Q=pp.RING_FLOOR))
+    return info
+
+
+class Report(unittest.TestCase):
+    """Report §7 states the rules of the version the tables were extracted with (ml/radial_ablation_report.py)."""
+
+    def section(self, train, val, stages=None):
+        from ml import radial_ablation_report as rr
+        pi = dict(comparisons=[], selection=None, pca={}, figure=False,
+                  tables=None if train is val is None else dict(train=train, val=val))
+        return rr.paper_section(pi, None, {}, {"paper": ["P0"]} if stages is None else stages)
+
+    def test_version_2_rules_and_faint_counts(self):
+        h = self.section(sidecar(2), sidecar(2))
+        self.assertIn("Feature version 2", h)
+        self.assertIn("at most one millionth of the channel RMS", h)
+        self.assertIn("|z| &gt; 0.05 L1", h)
+        self.assertIn("5% of that ring's mean absolute brightness", h)
+        self.assertIn("Not kept (faint ring, or u ≤ 0.05)", h)
+        self.assertIn("<td class=''>1122 (78%)</td>", h)
+        self.assertIn("L1 ≤ 1e-06 Q", h)
+        self.assertNotIn("Phase kept (|z| &gt; 5% Q)", h)
+        for why in ("<b>geometry</b>", "<b>faint ring</b>", "<b>weak harmonic</b>", "not statistically calibrated"):
+            self.assertIn(why, h)
+
+    def test_version_1_keeps_its_original_rule(self):
+        h = self.section(sidecar(1, faint=False), sidecar(1, faint=False))
+        self.assertIn("Feature version 1", h)
+        self.assertIn("exceeds 5% of the channel RMS: |z| &gt; 0.05 Q", h)
+        self.assertIn("no faint-ring cutoff", h)
+        self.assertIn("Phase kept (|z| &gt; 5% Q)", h)
+        self.assertNotIn("one millionth", h)
+        self.assertNotIn("Faint rings (", h)
+
+    def test_mismatched_versions_are_not_merged(self):
+        h = self.section(sidecar(1, faint=False), sidecar(2))
+        self.assertIn("different feature versions", h)
+        self.assertIn("<li>train: <b>Feature version 1:</b>", h)
+        self.assertIn("<li>val: <b>Feature version 2:</b>", h)
+
+    def test_missing_diagnostics_and_partial_tables(self):
+        info = sidecar(2, faint=False)
+        del info["phase"]
+        h = self.section(info, None)                              # no validation sidecar, no faint/phase counts
+        self.assertIn("Feature version 2", h)
+        self.assertIn("(train table)", h)
+        self.assertNotIn("Faint rings (", h)
+        h = self.section(None, None)                              # paper stage registered, no tables at all
+        self.assertIn("feature version not recorded", h)
+        h = self.section(None, None, stages={})
+        self.assertIn("Not run", h)
+
+    def test_full_report_renders_the_paper_section(self):
+        import tempfile
+        from pathlib import Path
+        from ml import radial_ablation_report as rr
+        from tests.test_fft_ablation import fake_data, fake_fit_folder
+        val = fake_data(120, 6)
+        val["source_ids"] = np.asarray([f"s{i % 6}" for i in range(120)])
+        val["eC"] = val["y_all"]
+        docs = {k: ra.load_family(v) for k, v in ra.CONFIGS.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            fake_fit_folder(out, "B", val, .3, [42], np.random.default_rng(0))
+            registry = {"B": dict(stage="radii", alias_of=None, n_features=22, change="all22")}
+            empty = dict(names=[], X=np.zeros((120, 0)), info=None, path=str(out / "t.npz"))
+            paper = {s: dict(info=sidecar(2), path=str(out / f"paper_{s}.npz")) for s in ("train", "val")}
+            an = rr.Lazy(out, registry, [42], val, 50, .01)
+            rr.write(out, docs, registry, {"radii": ["B"]}, {}, {}, [42], val, dict(train=empty, val=empty), an,
+                     paper=paper)
+            h = (out / "report.html").read_text()
+        self.assertIn("Feature version 2", h)
+        self.assertIn("<td class=''>1122 (78%)</td>", h)
+        self.assertNotIn("5% of the channel Q", h)
+
+
+def cause_table(floor=pp.RING_FLOOR):
+    """One row, channel C order 1: bin 0 kept, bin 1 faint, bin 2 weak, bin 3 unavailable; R order 1: bin 0 weak.
+    Returns the loaded-table dict and a matching sidecar."""
+    col = {n: j for j, n in enumerate(pp.NAMES)}
+    x = np.full(len(pp.NAMES), np.nan)
+    for ch in pp.CHANNELS:
+        x[col[f"paper.{ch}.Q"]] = 1.
+    for ch, j, L1, u, ok in (("C", 0, 1., .5, 1.), ("C", 1, 1e-9, 0., 0.), ("C", 2, 1., .01, 0.), ("C", 3, np.nan, np.nan, 0.),
+                             ("R", 0, 1., .02, 0.)):
+        x[col[f"paper.{ch}.r{j}.L1"]], x[col[f"paper.{ch}.r{j}.m1.u"]], x[col[f"paper.{ch}.r{j}.m1.ok"]] = L1, u, ok
+    info = sidecar(2)
+    info["faint_rings"] = {ch: dict(available=1, faint=0, floor_fraction_of_Q=floor) for ch in pp.CHANNELS}
+    info["phase"] = {"C.m1": dict(supported_cells=3, kept=1, suppressed=2, u_max=.5),
+                     "R.m1": dict(supported_cells=1, kept=0, suppressed=1, u_max=.02)}
+    return dict(names=list(pp.NAMES), X=x[None], info=info, feature_version=2), info
+
+
+class PhaseCauses(unittest.TestCase):
+    """Version-2 phase suppression split by cause from the loaded table (ml/radial_ablation_report.phase_causes)."""
+
+    def test_partition_and_sidecar_totals(self):
+        from ml import radial_ablation_report as rr
+        table, info = cause_table()
+        c = rr.phase_causes(table, info)
+        self.assertEqual(c["C.m1"], dict(supported=3, faint=1, weak=1, kept=1))   # unavailable bin 3 excluded
+        self.assertEqual(c["R.m1"], dict(supported=1, faint=0, weak=1, kept=0))
+        self.assertEqual(c["C.m2"], dict(supported=0, faint=0, weak=0, kept=0))   # no supported cells
+        info["phase"]["C.m1"]["kept"] = 2                                         # sidecar from other rows
+        with self.assertRaises(ValueError):
+            rr.phase_causes(table, info)
+
+    def test_faint_ring_with_kept_phase_is_rejected(self):
+        from ml import radial_ablation_report as rr
+        table, info = cause_table()
+        col = {n: j for j, n in enumerate(pp.NAMES)}
+        table["X"][0, col["paper.C.r1.m1.ok"]] = 1.
+        del info["phase"]
+        with self.assertRaises(ValueError):
+            rr.phase_causes(table, info)
+
+    def test_rendered_breakdown_and_fallback(self):
+        from ml import radial_ablation_report as rr
+        table, info = cause_table()
+        render = lambda t: rr.paper_section(dict(comparisons=[], selection=None, pca={}, figure=False,
+                                                 tables=dict(train=rr.paper_table_info(t), val=None)), None, {}, {"paper": ["P0"]})
+        h = render(table)
+        self.assertIn("Omitted: faint ring", h)
+        self.assertIn("<td class='l'>C.m1</td><td class=''>3</td><td class=''>1 (33%)</td><td class=''>1 (33%)</td>"
+                      "<td class=''>1 (33%)</td>", h)
+        del info["faint_rings"]                                                   # no recorded floor
+        h = render(table)
+        self.assertNotIn("Omitted: faint ring", h)
+        self.assertIn("breakdown is unavailable", h)
+        self.assertIn("Not kept (faint ring, or u ≤ 0.05)", h)
+        v1 = dict(info=sidecar(1, faint=False), feature_version=1, names=table["names"], X=table["X"])
+        h = render(v1)                                                            # version 1: no breakdown, own rule
+        self.assertIn("Phase kept (|z| &gt; 5% Q)", h)
+        self.assertNotIn("breakdown", h)
+
+
+class LoadPaper(unittest.TestCase):
+    """load_paper: the NPZ's feature version is authoritative and its sidecar must come from the same extraction."""
+
+    def write(self, tmp, side_version=pp.FEATURE_VERSION, side_code=None):
+        from pathlib import Path
+        from scripts.features.extract import file_sha256
+        tmp = Path(tmp)
+        np.savez(tmp / "train.npz", x=np.zeros(1))
+        (tmp / "plan.json").write_text("{}")
+        code = xpp.code_sha256()
+        np.savez(tmp / "paper_train.npz", case_ids=np.asarray(["a", "b"]), row_ids=np.asarray(["ra", "rb"]),
+                 names=np.asarray(pp.NAMES), X=np.zeros((2, len(pp.NAMES))),
+                 split_npz_sha256=np.asarray(file_sha256(tmp / "train.npz")),
+                 plan_sha256=np.asarray(file_sha256(tmp / "plan.json")),
+                 code_sha256=np.asarray(json.dumps(code, sort_keys=True)), feature_version=np.asarray(pp.FEATURE_VERSION))
+        if side_version is not None:
+            info = sidecar(side_version)
+            info["code_sha256"] = code if side_code is None else side_code
+            (tmp / "paper_train.npz.json").write_text(json.dumps(info))
+        return tmp / "paper_train.npz", tmp, dict(case_ids=np.asarray(["b", "a"]), row_ids=np.asarray(["rb", "ra"]))
+
+    def test_matching_sidecar_and_authoritative_version(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            t = ra.load_paper(*self.write(tmp), "train")
+        self.assertEqual(t["feature_version"], pp.FEATURE_VERSION)
+        self.assertEqual(t["info"]["feature_version"], pp.FEATURE_VERSION)
+
+    def test_stale_sidecar_is_rejected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "sidecar feature version 1"):
+                ra.load_paper(*self.write(tmp, side_version=1), "train")       # v2 table + old v1 sidecar
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "sidecar code hashes"):
+                ra.load_paper(*self.write(tmp, side_code={"scripts/features/paper_profiles.py": "old"}), "train")
+
+    def test_missing_sidecar_keeps_npz_version_for_the_report(self):
+        import tempfile
+        from ml import radial_ablation_report as rr
+        with tempfile.TemporaryDirectory() as tmp:
+            t = ra.load_paper(*self.write(tmp, side_version=None), "train")
+        self.assertIsNone(t["info"])
+        self.assertTrue(any("sidecar .json missing" in p for p in ra.paper_problems(dict(train=t, val=t))))
+        info = rr.paper_table_info(t)
+        self.assertEqual(info["feature_version"], pp.FEATURE_VERSION)
+        self.assertIsNone(info["phase_causes"])
+        self.assertIn(f"Feature version {pp.FEATURE_VERSION}:", rr.paper_rules(dict(train=info, val=info)))
 
 
 if __name__ == "__main__":

@@ -104,11 +104,22 @@ def extract(run, split=None, jobs=1):
                 bin_width_beam={s: float(width[i]) for s, i in first.items()},
                 bin_width_quantiles=dict(zip(("min", "p10", "median", "p90", "max"),
                                              map(float, np.nanpercentile(width, [0, 10, 50, 90, 100])))),
+                faint_rings={ch: dict(
+                    available=int(np.nansum(X[:, [col[f"paper.{ch}.r{j}.valid"] for j in range(pp.N_BINS)]])),
+                    faint=int(sum(np.sum((X[:, col[f"paper.{ch}.r{j}.valid"]] == 1)
+                                         & ~(X[:, col[f"paper.{ch}.r{j}.L1"]] > pp.RING_FLOOR * X[:, col[f"paper.{ch}.Q"]]))
+                                  for j in range(pp.N_BINS))), floor_fraction_of_Q=pp.RING_FLOOR) for ch in pp.CHANNELS},
                 phase=phase, sampling_check=dict(passed=all(v["passed"] for v in sampling.values()), sources=sampling))
     return table, info
 
 
 # ---------------------------------------------------------------- representation figure
+
+def ring_levels(coarse, r_full):
+    """Coarse ring boundaries clipped to the aperture plus r_full, increasing and unique (contour requires it; a
+    small aperture puts r_full below the outer coarse boundaries)."""
+    return sorted({float(x) for x in list(coarse) + [r_full] if x is not None and 0 < x <= r_full})
+
 
 def matched_pair(run):
     """First source (sorted) with a control and an amplitude-only (mask 1) row in the same slot."""
@@ -167,9 +178,8 @@ def preview(run, output, table=None, orders=(1, 2, 3)):
             img = planes[ch]
             lim = np.nanpercentile(np.abs(img), 99.5) or 1
             ax.imshow(img, origin="lower", cmap="RdBu_r", vmin=-lim, vmax=lim)
-            coarse = [x for x in rf.EDGES[ch] if x is not None]
             ax.contour(geo["r"], levels=sorted(set(e.tolist())), colors="0.3", linewidths=.4)
-            ax.contour(geo["r"], levels=coarse + [v["paper.r_full"]], colors="m", linewidths=1)
+            ax.contour(geo["r"], levels=ring_levels(rf.EDGES[ch], v["paper.r_full"]), colors="m", linewidths=1)
             cx, cy = geo["centre"]
             half = min(64, img.shape[0] // 2)
             ax.set(xlim=(cx - half, cx + half), ylim=(cy - half, cy + half), xticks=[], yticks=[],
@@ -206,12 +216,12 @@ def preview(run, output, table=None, orders=(1, 2, 3)):
             unsupported = [m for m in range(1, pp.ORDERS + 1)
                            if all(np.isnan(v[f"paper.{ch}.r{j}.m{m}.u"]) for j in range(pp.N_BINS))]
             ax_u.set(xlabel="radius (beam FWHM units)", ylabel="u = |z| / L1", ylim=(0, None),
-                     title=f"{ch} amplitude profile (x = phase suppressed, |z| <= 5% Q)"
+                     title=f"{ch} amplitude profile (x: no phase, u <= .05 or faint)"
                      + (f"\norders never resolved: {unsupported}" if unsupported else ""))
             ax_p.set(xlabel="radius (beam FWHM units)", ylabel="psi = atan2(b, a)", ylim=(-np.pi, np.pi),
                      title=f"{ch} phase profile (kept phases; dashed: PCA reconstruction at kept bins)")
             for ax in (ax_u, ax_p):
-                for x in coarse:
+                for x in ring_levels(rf.EDGES[ch], v["paper.r_full"]):
                     ax.axvline(x, color="m", lw=.6)
             ax_u.legend(fontsize=7)
     fig.suptitle(f"Paper-style 17-bin profiles, training source {source}: control vs amplitude-only corruption (same "

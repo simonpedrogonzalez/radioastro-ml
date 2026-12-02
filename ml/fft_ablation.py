@@ -194,7 +194,7 @@ class Runner:
         """Fit, reuse or alias one configuration; returns the id whose predictions it uses (None if unavailable)."""
         tr, va = self.builder.build(definition)
         mh = matrix_hash(tr, va)
-        n_features = int(tr.get("n_model_inputs", tr["X"].shape[1]))     # PCA arms: inputs after compression (max)
+        n_features = int(tr.get("n_model_inputs", tr["X"].shape[1]))     # PCA arms: inputs after compression (fitted rank)
         alias = self.by_hash.get(mh)
         if alias is not None and alias != cid:
             self.registry[cid] = dict(meta, definition=definition, matrix_hash=mh, alias_of=alias, n_features=n_features)

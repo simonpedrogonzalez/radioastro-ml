@@ -301,9 +301,8 @@ class Builder:
         groups = [(g, idx) for g, idx in groups if idx]
         if groups:
             out_tr["pca_groups"] = groups
-            n_grouped = sum(len(idx) for _, idx in groups)
-            out_tr["n_model_inputs"] = tr.shape[1] - n_grouped + sum(min(profile_pca.MAX_COMPONENTS, len(idx))
-                                                                     for _, idx in groups)
+            # the fitted full-train basis (same deterministic rule as the fit): k = min(3, rank, n - 1) per group
+            out_tr["n_model_inputs"] = profile_pca.GroupPCA(groups).fit(tr).n_inputs()
         return out_tr, out_va
 
 
@@ -331,8 +330,16 @@ def load_paper(path, root, data, split):
         t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
     if version != pp.FEATURE_VERSION:
         raise ValueError(f"{path}: feature version {version}, code is {pp.FEATURE_VERSION} (re-extract)")
+    t["feature_version"] = version                                # the NPZ is authoritative; the sidecar must agree
     side = ife._resolve(str(path) + ".json")
     t["info"] = json.loads(side.read_text()) if side.exists() else None
+    if t["info"] is not None:
+        if t["info"].get("feature_version") != version:
+            raise ValueError(f"{side}: sidecar feature version {t['info'].get('feature_version')!r} differs from the "
+                             f"table's {version} (sidecar from another extraction; re-extract)")
+        if t["info"].get("code_sha256") != json.loads(t["code_sha256"]):
+            raise ValueError(f"{side}: sidecar code hashes differ from the table's (sidecar from another extraction; "
+                             "re-extract)")
     t["path"] = str(ife._resolve(path))
     return t
 
@@ -568,7 +575,7 @@ def dry_run(docs, builder):
         for c in docs["harmonics"]["paper"]["configs"]:
             tr, _ = builder.build(dict(paper=dict(arm=c["arm"])))
             print(f"  {c['id']:<10} +{tr['X'].shape[1] - n22:>4} raw columns, "
-                  f"{tr.get('n_model_inputs', tr['X'].shape[1]) - n22:>4} model inputs (at most), "
+                  f"{tr.get('n_model_inputs', tr['X'].shape[1]) - n22:>4} model inputs, "
                   f"{len(tr.get('pca_groups', []))} PCA groups")
     print("Maximum fits:", MAX_FITS, "=", sum(MAX_FITS.values()), "configurations x", 3, "seeds (B and G alias)")
 
