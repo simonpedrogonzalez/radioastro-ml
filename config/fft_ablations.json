@@ -916,5 +916,198 @@
   "contexts": [
    "energy+radial"
   ]
+ },
+ "representation": {
+  "note": "docs/fft_ablation_plan.md §11: first pass (stage D, 8 configurations) and the matched confirmation on the frozen incumbent (stage E, <= 4); set confirmation.channels (C, R or both) after reviewing stage D",
+  "configs": [
+   {
+    "id": "Clin",
+    "channel": "C",
+    "change": "C0 with its six log10 shares replaced by the linear shares (same cells, same training-control z)",
+    "columns": [
+     "C.base.S.k1@lin",
+     "C.base.S.k3@lin",
+     "C.base.S.k10@lin",
+     "C.base.S.k30@lin",
+     "C.base.S.p0.1@lin",
+     "C.base.S.p1@lin",
+     "C.base.peak_cpb",
+     "C.base.angconc"
+    ],
+    "compare": [
+     {
+      "vs": "C0",
+      "question": "C: linear shares instead of log shares?"
+     }
+    ]
+   },
+   {
+    "id": "C-P10",
+    "channel": "C",
+    "change": "C: ten linear normalized peak powers |U_j|² + peak coordinates/availability + 2 geometry",
+    "columns": [
+     "C.base.peak_cpb",
+     "C.base.angconc"
+    ],
+    "peaks": {
+     "channel": "C",
+     "parts": [
+      "controls",
+      "p"
+     ]
+    },
+    "compare": [
+     {
+      "vs": "C0",
+      "question": "C: ten individual peaks (power, position) instead of the six top-cell log shares?"
+     }
+    ]
+   },
+   {
+    "id": "C-RI10",
+    "channel": "C",
+    "change": "C: Re and Im of the ten peak coefficients U_j (catalogue phase origin) + the same controls",
+    "columns": [
+     "C.base.peak_cpb",
+     "C.base.angconc"
+    ],
+    "peaks": {
+     "channel": "C",
+     "parts": [
+      "controls",
+      "ri"
+     ]
+    },
+    "compare": [
+     {
+      "vs": "C-P10",
+      "question": "C: complex Re/Im instead of power at the same ten peaks?"
+     }
+    ]
+   },
+   {
+    "id": "C-P10+RI10",
+    "channel": "C",
+    "change": "C: power and Re/Im at the same ten peaks + the same controls",
+    "columns": [
+     "C.base.peak_cpb",
+     "C.base.angconc"
+    ],
+    "peaks": {
+     "channel": "C",
+     "parts": [
+      "controls",
+      "p",
+      "ri"
+     ]
+    },
+    "compare": [
+     {
+      "vs": "C-P10",
+      "question": "C: does adding Re/Im to the peak powers help?"
+     },
+     {
+      "vs": "C-RI10",
+      "question": "C: does keeping power explicit help the model use Re/Im?"
+     }
+    ]
+   },
+   {
+    "id": "Rlin",
+    "channel": "R",
+    "change": "R0 with its six log10 shares replaced by the linear shares (same cells, same training-control z)",
+    "columns": [
+     "R.base.S.k1@lin",
+     "R.base.S.k3@lin",
+     "R.base.S.k10@lin",
+     "R.base.S.k30@lin",
+     "R.base.S.p0.1@lin",
+     "R.base.S.p1@lin",
+     "R.base.peak_cpb",
+     "R.base.angconc"
+    ],
+    "compare": [
+     {
+      "vs": "R0",
+      "question": "R: linear shares instead of log shares?"
+     }
+    ]
+   },
+   {
+    "id": "R-P10",
+    "channel": "R",
+    "change": "R: ten linear normalized peak powers |U_j|² + peak coordinates/availability + 2 geometry",
+    "columns": [
+     "R.base.peak_cpb",
+     "R.base.angconc"
+    ],
+    "peaks": {
+     "channel": "R",
+     "parts": [
+      "controls",
+      "p"
+     ]
+    },
+    "compare": [
+     {
+      "vs": "R0",
+      "question": "R: ten individual peaks (power, position) instead of the six top-cell log shares?"
+     }
+    ]
+   },
+   {
+    "id": "R-RI10",
+    "channel": "R",
+    "change": "R: Re and Im of the ten peak coefficients U_j (catalogue phase origin) + the same controls",
+    "columns": [
+     "R.base.peak_cpb",
+     "R.base.angconc"
+    ],
+    "peaks": {
+     "channel": "R",
+     "parts": [
+      "controls",
+      "ri"
+     ]
+    },
+    "compare": [
+     {
+      "vs": "R-P10",
+      "question": "R: complex Re/Im instead of power at the same ten peaks?"
+     }
+    ]
+   },
+   {
+    "id": "R-P10+RI10",
+    "channel": "R",
+    "change": "R: power and Re/Im at the same ten peaks + the same controls",
+    "columns": [
+     "R.base.peak_cpb",
+     "R.base.angconc"
+    ],
+    "peaks": {
+     "channel": "R",
+     "parts": [
+      "controls",
+      "p",
+      "ri"
+     ]
+    },
+    "compare": [
+     {
+      "vs": "R-P10",
+      "question": "R: does adding Re/Im to the peak powers help?"
+     },
+     {
+      "vs": "R-RI10",
+      "question": "R: does keeping power explicit help the model use Re/Im?"
+     }
+    ]
+   }
+  ],
+  "confirmation": {
+   "channels": [],
+   "fourier": null
+  }
  }
 }

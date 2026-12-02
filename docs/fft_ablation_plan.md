@@ -284,7 +284,7 @@ For the antenna case, show full UV coverage in grey, affected tracks in orange, 
 
 ### 10.3 Required figures, in reading order
 
-Use the same case and crop throughout, with clear colour bars and no more than four main panels per figure. Use shared display limits for comparable quantities; label different units when comparing power, normalized weights and z. Provide a full-field view plus a zoom containing the peaks. Missing support is grey, not zero. Display top ten selections by default, with ranks and a compact top-1/3/10/30 summary.
+Use the same case and crop throughout, with clear colour bars and no more than four main panels per figure; a table row below can use two short figures when needed. Use shared display limits for comparable quantities; label different units when comparing power, normalized weights and z. Provide a full-field view plus a zoom containing the peaks. Missing support is grey, not zero. Display top ten selections by default, with ranks and a compact top-1/3/10/30 summary.
 
 | Figure | What it must show and explain |
 |---|---|
@@ -296,6 +296,7 @@ Use the same case and crop throughout, with clear colour bars and no more than f
 | **6. Radial correction and H** | Scatter log power against log Fourier radius; draw the fitted background, scatter band and the four H sampling locations. Under it, show raw log-power and z maps with the highest-ranked cells and their changed ranks. Mark unsupported gaps and H values explicitly. Compare Rscore/Rbg and Rqscore/Rqbg on the common mask. For +H show the extra eight inputs; the spectrum itself is unchanged. |
 | **7. Boundary sensitivity** | Show the shortest, interior and longest supported radii on a spectrum and on its radial profile. Illustrate the old false endpoint excess on a smooth spectrum, then one noisy injected-peak success and one failure for the current fit, with known background/peak marked. Add paired bars or a dot chart of estimator versus known-background recovery counts from the existing 20-seed diagnostic, for both curved and knee backgrounds. |
 | **8. Connect the pictures to the ML result** | For each change, show its actual matched comparator and small eC/J percentage-change plots with uncertainty and a zero line. Then expand the winning combination, including the existing energy/radial blocks, and show each saved leave-one-block-out comparison. A visually clearer peak is not sufficient evidence of better prediction. |
+| **9. What power and logs retain or discard** | For the proposed §11 follow-ups, show the same spectrum on linear/log display scales with identical peak coordinates, and the actual linear-share/log-share feature distributions. Then show two shifted sinusoids with identical power but different real/imaginary coefficients, followed by signed Re/Im maps for the antenna case. Label these as explanations of untested representations until results exist. Changing a plot's colour scale alone is not a feature ablation. |
 
 Every illustrated comparison gets four short captions: **“What changed”, “What stayed fixed”, “What happened to the selected peaks/features”, “What the validation result supports”.** Geometry-only, concentration-only, +H and context recipes select or add descriptors; do not manufacture a different corrected spectrum for them. For Rscore/Rbg, optional local-maximum overlays are explicitly diagnostic: the fitted features use top cells, not that peak finder. Reuse `distinct_peaks`, `patch_cells`, `radial_pair` and the actual window/support logic instead of drawing selections with a second implementation.
 
@@ -314,3 +315,90 @@ Explain why **22/22 correctness checks passing and less-than-20/20 recovery can 
 - The saved run's recipe/code definitions govern the illustrations. If the currently checked-out code differs, identify the mismatch and use the matching version before labelling plots as that experiment. Report old versus regenerated recommendation versions explicitly while preserving original scores.
 - Reuse the completed campaign's metrics and prediction files. No retraining, Briggs sweep, new backend campaign or extra noise-realization campaign. If required products are missing, generate only the one matched diagnostic pair and its linear truth response; do not silently substitute a different imaging setup. Generate on CHPC where the full products live, then sync HTML/assets; do not edit the read-only report mirror.
 - Accept when every displayed ID/alias and combination has a plain-language explanation; the antenna example distinguishes known affected tracks from expected and measured peaks; overlaid selections reproduce the saved feature values; the boundary figure reproduces the existing diagnostic; and every performance claim names its matched comparator with eC/J uncertainty. A reader should be able to explain **C0 versus Cpeak versus Cpatch, Rmask versus Rq, Rscore versus Rbg versus +H, and the boundary limitation** without opening Python.
+
+## 11. Proposed follow-up: linear/log features and complex FFT components
+
+**Status: implemented 2026-12-01 (§11.4), not yet run on CHPC.** These concern the original **2-D image FFT**, not the image-space radial-Fourier features. They are separate from the report-only work in §10 and do not change what the old results establish.
+
+### 11.1 Linear versus log: a useful missing representation test
+
+The current code computes **raw power `P=|F|²`**, selects/ranks cells or peaks with that power, and passes **logarithms of their normalized power shares** to the models. The campaign did not isolate linear versus log versions of those same features. Rscore/Rbg changed the summary or background as well, so they do not answer this question.
+
+For C and R separately, compare the current six `log10(S_k)` values with the same six **linear shares `S_k`**. Hold cells, cutoffs, support, mean removal, window setting, two geometry features and all22 fixed. Use the same train-control robust standardization and ordinary model preprocessing, fitted separately on training values in each representation; verify identical missingness. The log controls are C0/R0, reused only with exact fitting provenance. Recover linear shares from the saved log-share columns when possible; do not reread FITS just for this change.
+
+This tests whether the model learns better from the original scale or a compressed dynamic range. It adds no physical information and **does not move any selected peaks**. Keep three different questions distinct:
+
+- `log(sum(top-k power)/total)` versus the linear share is this experiment.
+- `mean(top-k log power)` versus a power average changes the summary itself; it is not the same test.
+- Unnormalized absolute power versus normalized shares changes amplitude information; leave that as a separate question. Log-versus-linear is not permission to remove normalization too.
+
+### 11.2 Real and imaginary components: potentially useful additional information
+
+**Worth testing, especially alongside power.** Real image pixels generally produce a complex FFT. `P=Re(F)²+Im(F)²` discards the phase: coefficients 1 and i both have power 1. Real/imaginary pairs retain that distinction without wrapped phase-angle discontinuities. The transform definitions and conjugate symmetry are described in the [NumPy FFT reference](https://numpy.org/doc/stable/reference/routines.fft.html#real-and-hermitian-transforms).
+
+The risk is sensitivity to the image reference point and source position. Use one fixed, known catalogue/phase reference for the matched experiment. Check the current FITS-CRPIX phase convention; where that reference differs from the catalogue position, rephase using known coordinates, never a corrupted-image peak or truth-fitted centre. This unit-modulus rephasing must leave power unchanged. Check fractional-pixel references and Nyquist cases explicitly. Frame conventions must agree between train and val.
+
+Use a small **top-ten distinct-peak representation**, separately for C and R, with no window/PSF correction in this first test:
+
+1. Select the same ten peaks by the existing power-based finder in every arm. Preserve the canonical conjugate representative and rank order. Include the same signed `(u,v)` coordinates in cycles per beam, per-rank availability and whole-channel zero flag in every arm; never select or rank Re/Im independently.
+2. Normalize the selected complex coefficients by one channel-wide energy: `U_j=F_j/sqrt(sum_support |F|²)`. Compute with maximum-magnitude rescaling first to avoid underflow/overflow. Do not divide by an individual peak magnitude. Zero total energy or unavailable ranks give missing coefficients and explicit availability, with both complex components missing together.
+3. Compare the three arms below. All share all22, the original two geometry features and the same coordinate/availability controls. Retain signed Re/Im; do not sum them over both conjugate partners, where imaginary parts cancel.
+
+| Arm, for each of C and R | Signal values at the identical selected peaks | Question |
+|---|---|---|
+| `X-P10` | Ten linear normalized powers `p_j=abs(U_j)²` | Matched power-only control for the detailed peak representation. |
+| `X-RI10` | Ten Re(U_j) and ten Im(U_j) | Does the complex representation work better in place of per-peak power? |
+| `X-P10+RI10` | Both sets | Does explicitly retaining power help the model use the complex information? |
+
+P10 already provides individual peak powers and positions that C0/R0 do not. Therefore **RI versus P10** and **P10+RI versus P10** answer the phase question; beating C0 alone does not. Power is derivable from Re/Im, so the combined arm tests a useful model representation, not independent new measurements. Use ordinary train-only scaling for signed components; do not log them or take absolute values that discard their signs. Detailed even/odd structure may be informative beyond the existing all22 parity summaries, but this is a hypothesis, not an expected guaranteed gain.
+
+### 11.3 Small budget, useful checks, then a matched combination
+
+**First pass: eight new configurations / 24 MLP seed fits**: two linear-share arms plus the three peak representations for each of C and R. Reuse C0/R0 and the existing all22 baseline when provenance matches. Preserve the current XGB/OOF budget, seeds 42–44, train-fit/val-selection protocol, all targets, and the eC/J decision rules. Do not sweep peak counts, phase origins, windows or normalization choices simultaneously.
+
+Before fitting, verify identical selected peaks/masks, `Re(U)²+Im(U)²=p`, finite normalization and missingness. Use equal-power shifted-sinusoid examples to show phase information; periodic-translation and sign-reversal checks must show the intended phase response while preserving power. On the antenna example plot Re/Im as well as power. An existing matched phase-corrupted example is useful here if available; keep its role diagnostic, not a new training campaign.
+
+**Then at most four matched confirmation fits**, using the frozen full incumbent `all22 + energy + radial + F` and one explicitly listed C/R choice from the individual results:
+
+- A: incumbent plus the selected P10 powers and their coordinate/availability controls.
+- B: A with the selected channels' existing log-share features changed to linear shares.
+- C: A plus the corresponding RI10 components.
+- D: B plus those same RI10 components.
+
+Compare A with the original incumbent, B with A, C with A, and D with B/C. This separates added peak detail, linear scaling, phase information and their interaction. Do not infer a phase benefit from C versus the original incumbent alone. B transforms only actual share columns (`S`, `peak`, `patch`), never the T or H summaries. If the selected channel has no such columns in F, mark that factor inapplicable and alias B=A/D=C; exponentiating a mean of logs would not produce the matched linear-share test. Skip unavailable factors/duplicate matrices and show both eC/J winners; do not force a new representation to win. One exact-provenance incumbent refit is allowed if necessary: **extension ceiling 13 new configurations / 39 MLP seed fits**, plus their existing XGB/OOF work. The completed 57-configuration core is not rerun.
+
+### 11.4 Implementation (2026-12-01)
+
+| File | Role |
+|---|---|
+| `scripts/features/fourier_peaks.py` | Per channel C/R: the ten distinct peaks of `fourier_variants.distinct_peaks` on the base power (same cells/order as `peak.k*`), rephased complex coefficient `U_j` (catalogue origin), `p_j=|U_j|²`, Re/Im, signed (u, v) in cycles per beam, per-rank availability, zero flag (`pk.<ch>.*`, 82 columns). |
+| `scripts/features/extract_fourier_peaks.py` | Separate table per split, so the completed variant tables and every fit tied to their code hash stay valid. Per case: `|U|²` equals the unrephased power share at each peak; eC reproduced. |
+| `config/fft_ablations.json` → `representation` | Stage D: `Clin`, `Rlin` (C0/R0 with `<share>@lin`), `X-P10`, `X-RI10`, `X-P10+RI10` with their comparisons. Kept out of `configs`, so the stage A–C selection cannot change. `confirmation.channels` (empty) and optional `fourier` drive stage E. |
+| `ml/fft_ablation.py` | `Builder`: `@lin` = 10^(saved log share), then the same training-control z; `pk.*` used directly. `load_peaks` refuses tables whose peaks differ from the variant table's `peak.k1/k3/k10` (tolerance 1e-9) or whose missingness disagrees with availability. `representation()` runs stages D/E. Definitions using `pk.*` carry the peak-table code hash. |
+| `ml/fft_ablation_report.py` | §5b table of every D/E comparison, plus leaderboard and recommendation rows. |
+
+Decisions:
+- **Phase convention:** `phase_centered_fft` puts the origin at FITS CRPIX. The coefficient is multiplied by `exp(2πi f·(c − crpix))`, where c is the catalogue position from `reference.json` via `polar_geometry.sky_centre` (fractional pixels allowed). This factor has unit modulus, so power is unchanged.
+  - Nyquist cells keep NumPy's `f = −0.5` convention. They remain unit modulus, but their phase is convention-dependent.
+  - The Hermitian representative is the existing canonical cell, so Im keeps one consistent sign convention.
+- **Checks (unit tests):**
+  - equal-power shifted sinusoids give identical `p` and (u, v) but different Re/Im;
+  - a periodic translation with the centre moved along gives identical coefficients;
+  - the same translation with the centre fixed changes only the phase;
+  - sign reversal negates Re/Im;
+  - a fractional origin keeps `p` and `Re²+Im²=p`;
+  - a zero plane gives a zero flag and missing ranks;
+  - the peaks are those behind `peak.k*`;
+  - the linear share is the control z of 10^log, with identical missingness.
+- **Smoke:** on the local smoke run (85 rows, 1 source), all 10 peaks were available in every case, and the peaks matched `peak.k*` to 4e-16. Linear arms alias their log controls there only because the single control row gives MAD 0, so every share z is missing in both arms; with real controls they differ.
+- **Not covered:** the §10 antenna Re/Im figure, which is report-only work.
+
+Commands (CHPC; the existing fits are reused):
+
+```
+bin/submit ml-cpu python -m scripts.features.extract_fourier_peaks --run runs/dataset-v2-matched-train --output runs/fft-ablations-v1/peaks_train.npz --jobs 8
+bin/submit ml-cpu python -m scripts.features.extract_fourier_peaks --run runs/dataset-v2-matched-val --output runs/fft-ablations-v1/peaks_val.npz --jobs 8
+bin/submit ml-cpu python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --jobs 8     # stage D (8) + §8.1 (10)
+# after reviewing §5b: set representation.confirmation.channels (e.g. ["C"]) and rerun the same command -> stage E (<= 4)
+```
+

@@ -453,5 +453,90 @@ class Builder(unittest.TestCase):
         self.assertEqual(len(r["interactions"]), 4)
 
 
+class Representation(unittest.TestCase):
+    """§11: linear shares, and power vs Re/Im at the same ten distinct peaks (§11.3 checks before fitting)."""
+
+    def pk(self, x, centre, n=32):
+        from scripts.features import fourier_peaks as fp
+        return fp.channel_features("C", x, np.ones((n, n), bool), header(n), centre)
+
+    def test_equal_power_shifted_sinusoids_differ_only_in_re_im(self):
+        n = 32
+        y, x = np.indices((n, n))
+        a, b = (self.pk(np.cos(2 * np.pi * (3 * x + 5 * y) / n + ph), (n / 2, n / 2)) for ph in (0., np.pi / 2))
+        self.assertAlmostEqual(a["pk.C.p1"], b["pk.C.p1"], places=12)
+        self.assertAlmostEqual(a["pk.C.p1"], 1., places=12)              # all power in one Hermitian pair
+        self.assertEqual((a["pk.C.u1"], a["pk.C.v1"]), (b["pk.C.u1"], b["pk.C.v1"]))
+        self.assertGreater(abs(a["pk.C.re1"] - b["pk.C.re1"]) + abs(a["pk.C.im1"] - b["pk.C.im1"]), 1.)
+
+    def test_translation_sign_reversal_and_fractional_origin(self):
+        n = 32
+        img = np.random.default_rng(4).normal(size=(n, n))
+        c = (13., 17.)
+        base = self.pk(img, c)
+        keys = [f"pk.C.{k}{j}" for k in ("p", "re", "im", "u", "v") for j in range(1, 11)]
+        moved = self.pk(np.roll(img, (3, -5), axis=(0, 1)), (c[0] - 5, c[1] + 3))   # periodic shift, centre follows
+        np.testing.assert_allclose([moved[k] for k in keys], [base[k] for k in keys], atol=1e-12)
+        fixed = self.pk(np.roll(img, (3, -5), axis=(0, 1)), c)                       # same centre: phase changes only
+        np.testing.assert_allclose([fixed[f"pk.C.p{j}"] for j in range(1, 11)], [base[f"pk.C.p{j}"] for j in range(1, 11)])
+        self.assertGreater(max(abs(fixed[f"pk.C.re{j}"] - base[f"pk.C.re{j}"]) for j in range(1, 11)), 1e-3)
+        neg = self.pk(-img, c)
+        for j in range(1, 11):
+            self.assertAlmostEqual(neg[f"pk.C.re{j}"], -base[f"pk.C.re{j}"], places=12)
+            self.assertAlmostEqual(neg[f"pk.C.im{j}"], -base[f"pk.C.im{j}"], places=12)
+        frac = self.pk(img, (13.37, 16.81))                                        # unit modulus incl. Nyquist cells
+        for j in range(1, 11):
+            self.assertAlmostEqual(frac[f"pk.C.p{j}"], base[f"pk.C.p{j}"], places=12)
+            self.assertAlmostEqual(frac[f"pk.C.re{j}"] ** 2 + frac[f"pk.C.im{j}"] ** 2, frac[f"pk.C.p{j}"], places=12)
+
+    def test_same_peaks_as_variant_table_and_zero_plane(self):
+        n = 32
+        pl = planes(n, seed=3)
+        values = fv.variants(pl)
+        from scripts.features import fourier_peaks as fp
+        got = fp.features(pl, (10.5, 20.25))
+        for ch in "CR":
+            for k in (1, 3, 10):
+                s = sum(got[f"pk.{ch}.p{j}"] for j in range(1, k + 1))
+                self.assertAlmostEqual(math.log10(s), values[f"{ch}.base.peak.k{k}"], places=10)
+        zero = self.pk(np.zeros((n, n)), (16, 16))
+        self.assertEqual(zero["pk.C.zero"], 1.)
+        self.assertEqual(sum(zero[f"pk.C.avail{j}"] for j in range(1, 11)), 0.)
+        self.assertTrue(all(np.isnan(zero[f"pk.C.{k}{j}"]) for k in ("p", "re", "im", "u", "v") for j in range(1, 11)))
+
+    def test_linear_shares_use_the_same_cells_and_control_z(self):
+        train, val = fake_data(40, 0), fake_data(30, 1)
+        fft = dict(train=self.tables(40, 2), val=self.tables(30, 3))
+        b = fa.Builder(train, val, fft)
+        (nl, *_), (nn, *_) = b.fourier(["C.base.S.k3"]), b.fourier(["C.base.S.k3@lin"])
+        self.assertEqual((nl, nn), (["fft.C.base.S.k3.z"], ["fft.C.base.S.k3.lin.z"]))
+        _, tr, va = b.fourier(["C.base.S.k3@lin"])
+        j = list(fv.NAMES).index("C.base.S.k3")
+        lin = 10. ** fft["train"]["X"][:, j]
+        ref = lin[train["mask"] == 0]
+        med, mad = np.median(ref), 1.4826 * np.median(np.abs(ref - np.median(ref)))
+        np.testing.assert_allclose(tr[0], (lin - med) / mad)
+        self.assertFalse(np.allclose(tr[0], b.fourier(["C.base.S.k3"])[1][0]))
+        np.testing.assert_array_equal(np.isnan(va[0]), np.isnan(fft["val"]["X"][:, j]))
+        with self.assertRaises(ValueError):
+            b.fourier(["C.base.peak_cpb@lin"])
+
+    tables = Builder.tables
+
+    def test_recipe_representation_arms(self):
+        from scripts.features import fourier_peaks as fp
+        doc = fa.load_recipes()["representation"]
+        self.assertEqual([c["id"] for c in doc["configs"]],
+                         ["Clin", "C-P10", "C-RI10", "C-P10+RI10", "Rlin", "R-P10", "R-RI10", "R-P10+RI10"])
+        self.assertEqual(doc["confirmation"]["channels"], [])
+        for c in doc["configs"]:
+            for n in c["columns"]:
+                self.assertIn(n.removesuffix("@lin"), fv.NAMES)
+            for part in (c.get("peaks") or {}).get("parts", []):
+                self.assertTrue(set(fp.columns(c["channel"], part)) <= set(fp.NAMES))
+            for cmp in c["compare"]:
+                self.assertIn(cmp["vs"], [x["id"] for x in doc["configs"]] + ["C0", "R0"])
+
+
 if __name__ == "__main__":
     unittest.main()

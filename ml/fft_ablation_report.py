@@ -298,7 +298,7 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
     by_id = recipes["by_id"]
-    ids = [c for st in ("A", "B-int", "B-comb", "C") for c in stages[st]]
+    ids = [c for st in ("A", "B-int", "B-comb", "C", "D", "E") for c in stages.get(st, [])]
     if "B" not in ids:
         (output / "report.html").write_text("<p>No configuration complete yet (B missing).</p>")
         return
@@ -345,7 +345,7 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
         r = registry[c]
         vb = an.compare(c, "B") if c != "B" else None
         vi = an.compare(c, incumbent) if c not in ("B", incumbent) else None
-        lead.append(dict(id=c, stage=r["stage"], change=change_text(c), comparator=comparator_of(by_id, c),
+        lead.append(dict(id=c, stage=r["stage"], change=change_text(c), comparator=comparator_of(by_id, c) or ", ".join(x["vs"] for x in r.get("compare", [])),
                          channels=r.get("channel", ""), n_features=nf[c], n_inputs=total[c], alias_of=r["alias_of"],
                          eC=an.point[c]["eC"], eC_min=min(an.seed[c]["eC"]), eC_max=max(an.seed[c]["eC"]),
                          eC_gt=an.point[c]["gt"], eC_gt_min=min(an.seed[c]["gt"]), eC_gt_max=max(an.seed[c]["gt"]),
@@ -380,6 +380,10 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
             rest = frozenset(registry[w]["blocks"]) - {b}
             if rest in by_set:
                 loo.append(dict(an.compare(w, by_set[rest], f"Does {b} add value inside {w}? ({key}-best combination)")))
+
+    # §11 representation (stages D, E): comparisons stored with each configuration.
+    represent = [x for st in ("D", "E") for c in stages.get(st, []) for cmp in registry[c].get("compare", [])
+                 if (x := an.compare(c, cmp["vs"], cmp["question"]))]
 
     # Stage C.
     ctx, vs_orig = [], []
@@ -441,12 +445,12 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
 
     summary = dict(seeds=seeds, bootstrap=boots, margin=margin, incumbent=incumbent, selection=selection,
                    recommendation={k: {x: v for x, v in r.items()} for k, r in rec.items()},
-                   leaderboard=lead, comparisons=all_comps, interactions=inter, leave_one_out=loo, context=ctx, context_vs_original=vs_orig,
+                   leaderboard=lead, comparisons=all_comps, interactions=inter, leave_one_out=loo, context=ctx, context_vs_original=vs_orig, representation=represent,
                    omission=omit, finalists=finalists, all_metrics=flat, slices=slice_rows,
                    target_scales_identical=len(scales) == 1, seconds=seconds, backend_check=backend,
                    radial_check=radial)
     (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
-    write_csv(output, lead, all_comps + loo + ctx + vs_orig, flat)
+    write_csv(output, lead, all_comps + loo + ctx + vs_orig + represent, flat)
     page = render(summary, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf)
     (output / "report.html").write_text(page)
 
@@ -695,6 +699,20 @@ def render(s, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf
                 for r in sorted(stages["C"] + ["B"], key=lambda c: an.point[c]["eC"])]
         P.append("<details><summary>All final configurations ranked (incl. no-Fourier alternatives)</summary>"
                  + table(["Configuration", "eC RMSE", "J"], rows) + "</details>")
+    if s.get("representation"):
+        conf = s["selection"].get("confirmation")
+        P.append("<h2>5b. Linear vs log shares, and power vs Re/Im at the peaks (plan §11)</h2><p class='note'>"
+                 "<b>lin</b>: the same six top-cell shares on the linear instead of the log scale (same cells, same "
+                 "training-control z). <b>P10</b>: linear normalized power |U|² of the ten strongest distinct peaks; "
+                 "<b>RI10</b>: Re and Im of the same ten coefficients (phase origin at the catalogue position). Every "
+                 "peak arm also has the peaks' (u, v), availability and the 2 geometry features. The phase question "
+                 "is answered by RI10 / P10+RI10 vs P10, not by beating C0/R0. Stage E repeats the arms on the frozen "
+                 "incumbent" + (f" energy+radial + [{html.escape(conf['fourier'])}] for {'+'.join(conf['channels'])}"
+                               + ("" if conf["linear_applicable"] else " (linear arm inapplicable: no share column of "
+                                  "these channels in the incumbent)") if conf else
+                               " once <code>representation.confirmation.channels</code> is set in the config")
+                 + ".</p>")
+        P.append(table(COMP_HEAD, comparison_rows(s["representation"]), left=2))
     # 6. Finalists
     P.append("<h2>6. Finalists in detail</h2><h3>eC slices (regressions flagged)</h3>")
     P.append(table(["Comparison", "Δ eC RMSE", "Δ J", "Δ eC RMSE, eC &lt; 0.1", "Δ eC RMSE, eC &gt; 1", "Flag"],

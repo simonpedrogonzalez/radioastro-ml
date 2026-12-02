@@ -8,6 +8,9 @@ the second-stage MLP), selected on validation as every earlier run. Test is unto
   python -m scripts.features.extract_fourier_variants --run runs/dataset-v2-matched-val --output runs/fft-ablations-v1/val.npz --jobs 8
   # 2. all stages + report (resumable: completed configurations with matching hashes are reused)
   python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --jobs 8
+  # §11 (stages D/E): the peak-component tables, then the same command (completed fits are reused)
+  python -m scripts.features.extract_fourier_peaks --run runs/dataset-v2-matched-train --output runs/fft-ablations-v1/peaks_train.npz --jobs 8
+  python -m scripts.features.extract_fourier_peaks --run runs/dataset-v2-matched-val --output runs/fft-ablations-v1/peaks_val.npz --jobs 8
   # report only (after a partial or complete run)
   python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --report-only
 
@@ -21,6 +24,9 @@ Stages (config/fft_ablations.json):
          tested against the original features inside the final model; plus context_additions: the original C0+R0
          together with each winner (column union), so "does the redesign add to the original?" is answered too.
          Adding these to a finished run fits only them.
+  D      §11 first pass (config representation.configs): linear shares Clin/Rlin, and P10 / RI10 / P10+RI10 at the
+         same ten distinct peaks (separate table: scripts.features.extract_fourier_peaks -> --peaks-train/--peaks-val);
+  E      §11 confirmation on energy+radial + [F] for representation.confirmation.channels (set after reviewing D).
 Share columns (S.*, peak.k*, patch.k*) enter as z of the log share against the TRAINING controls (mask 0); all
 other columns directly. Configurations whose complete train and validation input matrices are byte-identical to an
 already fitted one are recorded as aliases and not refitted.
@@ -92,18 +98,30 @@ def load_fft_table(path, root, data, split):
 class Builder:
     """Input matrices of configurations: all22 + context blocks (energy/radial) + Fourier columns."""
 
-    def __init__(self, train, val, fft, image=None):
-        self.train, self.val, self.fft, self.image = train, val, fft, image
+    def __init__(self, train, val, fft, image=None, peaks=None):
+        self.train, self.val, self.fft, self.image, self.peaks = train, val, fft, image, peaks
         self.control = np.asarray(train["mask"]) == 0
         self.col = {n: j for j, n in enumerate(fft["train"]["names"])}
+        self.pcol = {n: j for j, n in enumerate(peaks["train"]["names"])} if peaks else {}
         self.mads = {}   # control MAD of each share column used (tiny MAD -> undefined z, reported)
 
     def fourier(self, columns):
+        """Variant columns (shares -> training-control z), '<share>@lin' = the same share on the linear scale
+        (10**log share, then the same control z; §11.1), and pk.* peak components (§11.2, used directly)."""
         names, tr, va = [], [], []
         for n in columns:
-            j = self.col[n]
+            if n.startswith("pk."):
+                j = self.pcol[n]
+                names.append("fft." + n); tr.append(self.peaks["train"]["X"][:, j]); va.append(self.peaks["val"]["X"][:, j])
+                continue
+            base, linear = n.removesuffix("@lin"), n.endswith("@lin")
+            j = self.col[base]
             a, b = self.fft["train"]["X"][:, j], self.fft["val"]["X"][:, j]
-            if fv.is_share(n):
+            if linear:
+                if not fv.is_share(base):
+                    raise ValueError(f"{n}: only share columns have a linear version")
+                a, b, n = 10. ** a, 10. ** b, base + ".lin"
+            if fv.is_share(base):
                 ref = a[self.control][:, None]
                 med = np.nanmedian(ref)
                 self.mads[n] = float(1.4826 * np.nanmedian(np.abs(ref - med)))
@@ -133,6 +151,8 @@ def matrix_hash(tr, va):
     for x in (tr["X"], va["X"]):
         h.update(np.ascontiguousarray(x, np.float64).tobytes())
         h.update(str(x.shape).encode())
+    if tr.get("pca_groups"):           # fit-time PCA (ml.profile_pca): same raw columns, different model inputs
+        h.update(json.dumps(tr["pca_groups"]).encode())
     return h.hexdigest()
 
 
@@ -174,7 +194,7 @@ class Runner:
         """Fit, reuse or alias one configuration; returns the id whose predictions it uses (None if unavailable)."""
         tr, va = self.builder.build(definition)
         mh = matrix_hash(tr, va)
-        n_features = int(tr["X"].shape[1])
+        n_features = int(tr.get("n_model_inputs", tr["X"].shape[1]))     # PCA arms: inputs after compression (max)
         alias = self.by_hash.get(mh)
         if alias is not None and alias != cid:
             self.registry[cid] = dict(meta, definition=definition, matrix_hash=mh, alias_of=alias, n_features=n_features)
@@ -195,7 +215,11 @@ class Runner:
                 return None
             folder.mkdir(parents=True, exist_ok=True)
             atomic_write_json(cfg_file, dict(record, key=key, provenance=self.provenance, complete=False))
-            seconds = ife.fit_set(tr, va, folder, self.seeds, self.jobs)
+            if tr.get("pca_groups"):
+                from ml import profile_pca
+                seconds = profile_pca.fit_set(tr, va, folder, self.seeds, self.jobs)
+            else:
+                seconds = ife.fit_set(tr, va, folder, self.seeds, self.jobs)
             atomic_write_json(cfg_file, dict(record, key=key, provenance=self.provenance, complete=True, seconds=seconds))
             self.fit_seconds.append(seconds)
             mean = float(np.mean(self.fit_seconds))
@@ -259,6 +283,94 @@ def check_prerequisites(a, feature_code):
         raise SystemExit("Not starting the ablation:\n  " + "\n  ".join(problems))
 
 
+def load_peaks(a, train, val, fft):
+    """The §11.2 peak-component tables, or None if absent. Checks before any fit: same code for train/val, the
+    selected peaks are exactly those behind the variant table's peak.k1/k3/k10 (log10 of summed |U|² equals them),
+    and missingness is consistent (p, Re, Im, u, v missing exactly where a rank is unavailable)."""
+    from scripts.features import fourier_peaks as fp
+    if not all(ife._resolve(p).exists() for p in (a.peaks_train, a.peaks_val)):
+        return None
+    out = {}
+    for split, path, data in (("train", a.peaks_train, train), ("val", a.peaks_val, val)):
+        t = ife.load_table(path, getattr(a, split), data, split)
+        if t["names"] != list(fp.NAMES):
+            raise ValueError(f"{path}: columns differ from scripts/features/fourier_peaks.py NAMES (re-extract)")
+        with np.load(ife._resolve(path), allow_pickle=False) as z:
+            t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
+        if version != fp.FEATURE_VERSION:
+            raise ValueError(f"{path}: feature version {version}, code is {fp.FEATURE_VERSION} (re-extract)")
+        col, vcol = {n: j for j, n in enumerate(t["names"])}, {n: j for j, n in enumerate(fft[split]["names"])}
+        X = t["X"]
+        for ch in fp.CHANNELS:
+            for k in (1, 3, 10):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    s = np.log10(sum(X[:, col[f"pk.{ch}.p{j}"]] for j in range(1, k + 1)))
+                ref = fft[split]["X"][:, vcol[f"{ch}.base.peak.k{k}"]]
+                avail = X[:, col[f"pk.{ch}.avail{k}"]] == 1
+                if not np.allclose(s[avail], ref[avail], rtol=0, atol=1e-9):
+                    raise ValueError(f"{path}: {ch} peaks differ from the variant table's peak.k{k} (stale table?)")
+            for j in range(1, fp.N_PEAKS + 1):
+                miss = X[:, col[f"pk.{ch}.avail{j}"]] == 0
+                for key in ("p", "re", "im", "u", "v"):
+                    if not np.array_equal(np.isnan(X[:, col[f"pk.{ch}.{key}{j}"]]), miss):
+                        raise ValueError(f"{path}: pk.{ch}.{key}{j} missing where rank {j} is available, or vice versa")
+        out[split] = t
+    if out["train"]["code_sha256"] != out["val"]["code_sha256"]:
+        raise SystemExit("Train and validation peak tables were extracted with different feature code")
+    return out
+
+
+def representation(recipes, runner, peaks, winners, stages, selection):
+    """§11: stage D = linear shares and the P10 / RI10 / P10+RI10 peak arms (config representation.configs, kept out
+    of the stage A-C selection); stage E = matched confirmation on the frozen incumbent energy+radial + [F] for the
+    explicitly listed channels: A = +P10, B = A with F's share columns linear, C = A + RI10, D = B + RI10.
+    B/D are skipped (inapplicable) when F has no share column of those channels."""
+    doc = recipes.get("representation")
+    if not doc:
+        return
+    if peaks is None:
+        print("Stages D/E skipped: no --peaks-train/--peaks-val tables (python -m scripts.features.extract_fourier_peaks)",
+              flush=True)
+        return
+    from scripts.features import fourier_peaks as fp
+
+    def definition(context, cols):
+        d = dict(context=context, columns=cols)
+        if any(n.startswith("pk.") for n in cols):
+            d["peaks_code"] = peaks["train"]["code_sha256"]
+        return d
+    for i, c in enumerate(doc["configs"]):
+        pk = c.get("peaks")
+        cols = c["columns"] + ([n for part in pk["parts"] for n in fp.columns(pk["channel"], part)] if pk else [])
+        if runner.ensure(c["id"], definition([], cols), dict(stage="D", channel=c["channel"], change=c["change"],
+                                                             compare=c["compare"]), len(doc["configs"]) - i - 1):
+            stages["D"].append(c["id"])
+    conf = doc.get("confirmation") or {}
+    chans, F = conf.get("channels") or [], conf.get("fourier") or (winners[0] if winners else None)
+    inc = f"energy+radial + [{F}]"
+    if not chans or inc not in runner.registry:
+        return
+    tag = "+".join(chans)
+    fcols = runner.registry[inc]["definition"]["columns"]
+    p10 = [n for ch in chans for n in fp.columns(ch, "controls") + fp.columns(ch, "p")]
+    ri = [n for ch in chans for n in fp.columns(ch, "ri")]
+    lin = [n + "@lin" if fv.is_share(n) and n.split(".")[0] in chans else n for n in fcols]
+    A, B, C, D = (f"{inc} + P10[{tag}]", f"{inc} + P10[{tag}], linear shares", f"{inc} + P10+RI10[{tag}]",
+                  f"{inc} + P10+RI10[{tag}], linear shares")
+    arms = [(A, fcols + p10, [(inc, f"Do the {tag} peak powers add to the incumbent?")]),
+            (C, fcols + p10 + ri, [(A, f"Does {tag} Re/Im add to the peak powers (incumbent + P10)?")])]
+    if lin != fcols:
+        arms += [(B, lin + p10, [(A, f"Linear instead of log shares for {tag} (incumbent + P10)?")]),
+                 (D, lin + p10 + ri, [(B, f"Does {tag} Re/Im add with linear shares?"),
+                                      (C, f"Linear instead of log shares for {tag}, with Re/Im?")])]
+    selection["confirmation"] = dict(fourier=F, channels=chans, linear_applicable=lin != fcols)
+    for i, (cid, cols, cmp) in enumerate(arms):
+        if runner.ensure(cid, definition(["energy", "radial"], cols),
+                         dict(stage="E", channel=tag, context="energy+radial", change=f"incumbent {inc} arm",
+                              compare=[dict(vs=v, question=q) for v, q in cmp]), len(arms) - i - 1):
+            stages["E"].append(cid)
+
+
 def run(a):
     recipes = load_recipes(a.config)
     recipes["by_id"] = {c["id"]: c for c in recipes["configs"]}
@@ -282,8 +394,10 @@ def run(a):
                       fft_code=fft["train"]["code_sha256"],
                       fit_code=fit_code_hash(),
                       image_tables=None if image is None else [file_sha256(ife._resolve(p)) for p in (a.image_train, a.image_val)])
-    runner = Runner(output, Builder(train, val, fft, image), seeds, a.jobs, provenance, fit=not a.report_only)
-    stages = {"A": [], "B-int": [], "B-comb": [], "C": []}
+    peaks = load_peaks(a, train, val, fft)
+    runner = Runner(output, Builder(train, val, fft, image, peaks), seeds, a.jobs, provenance, fit=not a.report_only)
+    stages = {"A": [], "B-int": [], "B-comb": [], "C": [], "D": [], "E": []}
+    winners = []
     for stage in ("A", "B-int"):
         todo = [c for c in recipes["configs"] if c["stage"] == stage]
         for i, c in enumerate(todo):
@@ -346,12 +460,14 @@ def run(a):
                                         len(todo) - i - 1)
                     if got is not None:
                         stages["C"].append(cid)
+    representation(recipes, runner, peaks, winners, stages, selection)
     atomic_write_json(output / "control_mads.json", runner.builder.mads)
     atomic_write_json(output / "stages.json", dict(stages=stages, selection=selection, seeds=seeds,
                                                     config=str(a.config), provenance=provenance,
                                                     train=str(a.train), val=str(a.val),
                                                     fft_tables=[str(a.fft_train), str(a.fft_val)],
-                                                    image_tables=[str(a.image_train), str(a.image_val)] if image else None))
+                                                    image_tables=[str(a.image_train), str(a.image_val)] if image else None,
+                                                    peaks_tables=[str(a.peaks_train), str(a.peaks_val)] if peaks else None))
     from ml import fft_ablation_report
     fft_ablation_report.write(output, recipes, runner.registry, stages, selection, seeds, val,
                               boots=recipes["bootstrap"], margin=recipes["practical_margin"],
@@ -369,6 +485,9 @@ def main(argv=None):
     ap.add_argument("--fft-val", default="runs/fft-ablations-v1/val.npz")
     ap.add_argument("--image-train", default="runs/image-features-v2/train.npz", help="energy/radial table (stage C)")
     ap.add_argument("--image-val", default="runs/image-features-v2/val.npz")
+    ap.add_argument("--peaks-train", default="runs/fft-ablations-v1/peaks_train.npz",
+                    help="scripts.features.extract_fourier_peaks table (§11 stages D/E; skipped if absent)")
+    ap.add_argument("--peaks-val", default="runs/fft-ablations-v1/peaks_val.npz")
     ap.add_argument("--backend-check", default="runs/fft-ablations-v1/backend_check.json",
                     help="scripts.check_fourier_backends output; must exist and pass before any fitting")
     ap.add_argument("--radial-check", default="runs/fft-ablations-v1/radial_check.json",

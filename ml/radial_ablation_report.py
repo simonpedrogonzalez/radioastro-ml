@@ -1,4 +1,4 @@
-"""Report of ml.radial_ablation (docs/radii_ablation_plan.md §5, docs/radial_fourier_plan.md §5).
+"""Report of ml.radial_ablation (docs/radii_ablation_plan.md §5, docs/radial_fourier_plan.md §5 and §8).
 
 Scoring, verdicts, intervals, recommendation and the all-output table are those of ml.fft_ablation_report (same
 1,000 source resamples for every model, 1% practical margin, J recomputed per row and checked against raw_losses).
@@ -18,7 +18,7 @@ import numpy as np
 from ml import fft_ablation_report as rep
 from ml.compare_val_by_ec import STYLE
 
-STAGES = ("radii", "radii-comb", "harmonics", "harmonics-comb", "combined", "incumbent")
+STAGES = ("radii", "radii-comb", "harmonics", "harmonics-comb", "combined", "incumbent", "paper", "paper-complete")
 QUESTIONS = {
     "C versus R": [("C", "G"), ("R", "G"), ("A", "C"), ("A", "R")],
     "Does PSF help?": [("P", "G"), ("AP", "A"), ("H11", "H0"), ("H12", "H3")],
@@ -104,7 +104,42 @@ def followups(an, stages, selection, defs, polar, registry):
     return out
 
 
-def write(output, docs, registry, stages, selection, defs, seeds, val, polar, analysis, fft_output=None):
+def paper_comparisons(an, docs, registry, stages):
+    """§8 planned comparisons, then the complete-model arms against S (practical) and S + P0 (angular)."""
+    pdoc = docs["harmonics"].get("paper")
+    if not pdoc:
+        return []
+    out = [an.compare(x["candidate"], x["vs"], x["question"]) for x in pdoc["comparisons"]]
+    S = pdoc["complete_model"]["id"]
+    for c in stages.get("paper-complete", []):
+        arm = registry[c].get("arm")
+        if not arm:
+            continue
+        out.append(an.compare(c, S, f"Practical benefit of {arm} in the complete model (vs {S})"))
+        if arm != "P0":
+            out.append(an.compare(c, f"{S} + P0", f"Angular benefit of {arm} beyond the new radial summaries"))
+        if arm not in ("P0", "P17-paper"):
+            out.append(an.compare(c, f"{S} + P17-paper", f"{arm} versus the mandatory P17-paper in the complete model"))
+    return [x for x in out if x]
+
+
+def pca_summary(output, registry, ids):
+    """Per fitted PCA configuration: full-train components / retained variance per group, fold component ranges."""
+    out = {}
+    for c in ids:
+        f = Path(output) / "configs" / (registry[c]["alias_of"] or c) / "pca.json"
+        if f.exists():
+            d = json.loads(f.read_text())
+            folds = {g["name"]: [] for g in d["full_train"]}
+            for fold in d["oof_folds"]:
+                for g in fold:
+                    folds[g["name"]].append(g["components"])
+            out[c] = dict(raw_columns=d["raw_columns"], model_inputs=d["model_inputs"],
+                          groups=[dict(g, fold_components=folds[g["name"]]) for g in d["full_train"]])
+    return out
+
+
+def write(output, docs, registry, stages, selection, defs, seeds, val, polar, analysis, fft_output=None, paper=None):
     output = Path(output)
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
@@ -133,7 +168,8 @@ def write(output, docs, registry, stages, selection, defs, seeds, val, polar, an
     for c in stages.get("incumbent", []):
         if c != "INC":
             comps.append(an.compare(c, "INC", "Against the frozen FFT incumbent (all22 + energy + radial + F)"))
-    references = [c for c in ("B", "G", "L", "A", "INC") if c in an.sc]
+    references = [c for c in ("B", "G", "L", "A", "INC", "S") if c in an.sc]
+    paper_comps = paper_comparisons(an, docs, registry, stages)
     rec = rep.recommend(an, ids, total, references, inc, margin)
 
     # Combinations: each versus its base and its best constituent.
@@ -166,7 +202,7 @@ def write(output, docs, registry, stages, selection, defs, seeds, val, polar, an
         at = [k for k, _ in items].index("eC R²") + 1
         flat[c] = dict(items[:at] + [("eC RMSE, eC < 0.1", an.point[c]["lt"]), ("eC RMSE, eC > 1", an.point[c]["gt"])]
                        + items[at:])
-    rep.write_csv(output, lead, comps + combo_rows, flat)
+    rep.write_csv(output, lead, comps + combo_rows + paper_comps, flat)
 
     finalists = list(dict.fromkeys(["B", "A", inc] + [rec[k][x] for k in rec for x in ("winner", "use")]
                                    + selection.get("finalists", {}).get("radii", [])
@@ -193,11 +229,18 @@ def write(output, docs, registry, stages, selection, defs, seeds, val, polar, an
     preview = Path(polar["train"]["path"]).parent / "preview.png"
     if preview.exists():
         shutil.copy(preview, assets / "preview.png")
+    paper_fig = Path(paper["train"]["path"]).parent / "paper_preview.png" if paper else None
+    if paper_fig and paper_fig.exists():
+        shutil.copy(paper_fig, assets / "paper_preview.png")
+    paper_info = dict(comparisons=paper_comps, selection=selection.get("paper"),
+                      pca=pca_summary(output, registry, stages.get("paper", []) + stages.get("paper-complete", [])),
+                      tables={k: paper[k]["info"] for k in ("train", "val")} if paper else None,
+                      figure=bool(paper_fig and paper_fig.exists()))
     scales = {json.dumps(an.sc[c]["results"][0]["scale"]) for c in ids}
     summary = dict(seeds=seeds, margin=margin, incumbent=inc, selection=selection, recommendation=rec, leaderboard=lead,
                    comparisons=comps, combinations=combo_rows, finalists=finalists, slices=slices, omission=omit,
                    interactions=inter, energy_fft_interaction=fft_inter, energy_fft_reason=fft_reason, followups=follow,
-                   all_metrics=flat, target_scales_identical=len(scales) == 1)
+                   all_metrics=flat, target_scales_identical=len(scales) == 1, paper=paper_info)
     (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
     (output / "report.html").write_text(render(summary, an, registry, stages, val, polar, src_imgs,
                                                (assets / "preview.png").exists()))
@@ -237,6 +280,20 @@ def render(s, an, registry, stages, val, polar, src_imgs, has_preview):
             items.append(f"<li><b>{html.escape(q)}</b> " + "; ".join(
                 f"{html.escape(MECHANISM.get((a, b), f'{a} vs {b}'))}"
                 f"{'' if (a, b) not in MECHANISM else f' ({a} vs {b})'}: {rep.badge(x['answer'])}" for a, b, x in got) + "</li>")
+    pc = {(x["candidate"], x["comparator"]): x for x in s["paper"]["comparisons"]}
+
+    def says(pairs):
+        return "; ".join(f"{html.escape(a)} vs {html.escape(b)}: {rep.badge(pc[a, b]['answer'])}"
+                         for a, b in pairs if (a, b) in pc)
+    S_ = "S"
+    for q, pairs in (("Paper-style versus current (whole recipes)", [("P17-raw", "H3"), ("P17-paper", "H3"),
+                                                                     ("P17-raw", "AP"), ("P17-paper", "AP")]),
+                     ("Compressed versus raw", [("P17-paper", "P17-raw")]),
+                     ("Phase versus amplitudes (after compression)", [("P17-paper", "P17-amp")]),
+                     ("Added value in the complete model", [(f"{S_} + P17-paper", S_), (f"{S_} + P17-paper", f"{S_} + P0")]
+                      + [(c, S_) for c in stages.get("paper-complete", []) if c not in (S_, f"{S_} + P0", f"{S_} + P17-paper")])):
+        if says(pairs):
+            items.append(f"<li><b>§8 {html.escape(q)}:</b> {says(pairs)} (§7)</li>")
     for k, r in s["recommendation"].items():
         items.append(f"<li><b>Recommendation ({k}):</b> numerical winner {html.escape(r['winner'])}. {r['text']}</li>")
     if s["recommendation"]:
@@ -339,7 +396,68 @@ def render(s, an, registry, stages, val, polar, src_imgs, has_preview):
     if has_preview:
         P.append("<details open><summary>Preflight: training examples (chosen by mask before any validation error)</summary>"
                  "<img src='assets/preview.png' alt='Polar preview'></details>")
+    P.append(paper_section(s["paper"], an, registry, stages))
     P.append("<details><summary>Exact added columns per configuration</summary><ul class='note'>" + "".join(
         f"<li><b>{html.escape(c)}</b> ({len(added(registry, c))}): {html.escape(', '.join(added(registry, c)))}</li>"
         for c in order) + "</ul></details>")
+    return "".join(P)
+
+
+def paper_section(pi, an, registry, stages):
+    """§7 of the report: paper-style 17-bin profiles and profile PCA (docs/radial_fourier_plan.md §8)."""
+    P = ["<h2>7. Paper-style profiles and PCA (Fourier plan §8)</h2>"]
+    if not stages.get("paper") and not pi["tables"]:
+        P.append("<p class='note'>Not run: no paper-profile tables (python -m scripts.features.extract_paper_profiles).</p>")
+        return "".join(P)
+    P.append("<p class='note'>Odewahn et al. (2002) §2.2–2.3, <b>adapted for signed radio images</b>: 17 equal-width "
+             "bins over [0.5, r_full) of the beam geometry, orders 1–5 under the resolution guard, u = |z| / L1 (L1 before "
+             "signed cancellation), phase as cos/sin of atan2(b, a), suppressed when |z| ≤ 5% of the channel Q. P17-amp "
+             "and P17-paper replace each amplitude profile (17 values) and each cos/sin phase profile (34 values) per "
+             "channel and order by at most 3 train-only PCA scores; inside every OOF fold the basis is refitted on that "
+             "fold's training rows. All four arms include P0 and are compared as <b>whole recipes</b>: a difference "
+             "cannot be attributed to the 17 bins alone, because normalization, orders and phase representation also "
+             "changed. No galaxy ellipses or isophotal cutoff are tested.</p>")
+    sel = pi["selection"]
+    if isinstance(sel, dict):
+        P.append(f"<p class='note'>Complete model S = {html.escape(sel['S'])}. Optional alternative on S: "
+                 f"<b>{html.escape(sel['alternative'] or 'none')}</b> ({html.escape(sel['rule'])}).</p>")
+    elif sel:
+        P.append(f"<p class='note'>{html.escape(str(sel))}</p>")
+    P.append(rep.table(rep.COMP_HEAD, rep.comparison_rows(pi["comparisons"]), left=2))
+    for c, d in pi["pca"].items():
+        if registry[c].get("alias_of"):
+            continue
+        rows = [[html.escape(g["name"]), g["n_columns"], g["dropped_all_missing"], g["rank"], g["components"],
+                 "—" if g["retained_variance"] is None or g["retained_variance"] != g["retained_variance"]
+                 else f"{100 * g['retained_variance']:.1f}%", ", ".join(map(str, g["fold_components"]))]
+                for g in d["groups"]]
+        P.append(f"<details><summary>PCA of <b>{html.escape(c)}</b>: {d['raw_columns']} raw columns → "
+                 f"{d['model_inputs']} model inputs (full-train basis)</summary>"
+                 + rep.table(["Group", "Columns", "All-missing (dropped)", "Rank", "Components", "Retained variance",
+                              "Components per OOF fold"], rows) + "</details>")
+    t = pi["tables"]
+    if t:
+        rows = []
+        for split in ("train", "val"):
+            info = t[split] or {}
+            sc = info.get("sampling_check", {})
+            q = info.get("bin_width_quantiles", {})
+            rows.append([split, info.get("rows", "—"),
+                         f"{'PASS' if sc.get('passed') else 'FAIL'} ({len(sc.get('sources', {}))} sources, worst "
+                         f"{max((v['worst_fraction_of_tolerance'] for v in sc.get('sources', {}).values()), default=float('nan')):.2f} of tolerance)",
+                         ", ".join(f"{k} {v:.2f}" for k, v in q.items())])
+        P.append("<h3>Table checks</h3>" + rep.table(["Split", "Rows", "Sampling check (17 bins; 2× angles, half radial "
+                                                      "step)", "Bin width (beam FWHM): min, p10, median, p90, max"], rows))
+        ph = (t["train"] or {}).get("phase", {})
+        if ph:
+            P.append("<p class='note'>17 bins do not mean 17 independent resolved regions: compare the bin width with "
+                     "the beam (1 FWHM). Phase cells kept (|z| &gt; 5% Q) among supported cells, training rows:</p>"
+                     + rep.table(["Channel.order", "Supported cells", "Phase kept", "Suppressed (weak or zero)", "max u"],
+                                 [[k, v["supported_cells"], f"{v['kept']} ({100 * v['kept'] / max(v['supported_cells'], 1):.0f}%)",
+                                   v["suppressed"], "—" if v["u_max"] is None else f"{v['u_max']:.3f}"]
+                                  for k, v in ph.items()]))
+    if pi["figure"]:
+        P.append("<details open><summary>Representation: one training control and its amplitude-only counterpart "
+                 "(same source and slot; not validation performance)</summary>"
+                 "<img src='assets/paper_preview.png' alt='Paper-style profiles'></details>")
     return "".join(P)

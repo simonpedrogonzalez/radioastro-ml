@@ -296,5 +296,32 @@
    "energy+radial",
    "energy+radial + [Cpeak & Cpatch & Rscore+H]"
   ]
+ },
+ "paper": {
+  "note": "docs/radial_fourier_plan.md §8: paper-style 17-bin profiles (scripts/features/paper_profiles.py) and train-only profile PCA (ml/profile_pca.py). Every arm = all22 + P0; P17-amp and P17-paper are fitted with fold-local PCA bases.",
+  "configs": [
+   {"id": "P0", "arm": "P0", "change": "log10 s + 17-bin C/R means, L1, Q, zero flags, bin availability (no angular information)"},
+   {"id": "P17-raw", "arm": "raw", "change": "P0 + all normalized amplitudes u and circular phase profiles (cos/sin) + phase flags"},
+   {"id": "P17-amp", "arm": "amp", "change": "P0 + PCA scores of the amplitude profiles (<= 3 per channel/order) + phase flags"},
+   {"id": "P17-paper", "arm": "paper", "change": "P0 + amplitude-profile PCA + phase-profile PCA (<= 3 each per channel/order) + phase flags"}
+  ],
+  "comparisons": [
+   {"candidate": "P17-raw", "vs": "P0", "question": "Does the uncompressed paper-style representation help?"},
+   {"candidate": "P17-amp", "vs": "P0", "question": "Do compressed angular strengths help?"},
+   {"candidate": "P17-paper", "vs": "P17-raw", "question": "Does compression help?"},
+   {"candidate": "P17-paper", "vs": "P17-amp", "question": "Does phase add value after compression?"},
+   {"candidate": "P17-raw", "vs": "H3", "question": "Paper-style (raw) versus the current harmonic version H3 (whole recipe)"},
+   {"candidate": "P17-paper", "vs": "H3", "question": "Paper-style (PCA) versus the current harmonic version H3 (whole recipe)"},
+   {"candidate": "P17-raw", "vs": "AP", "question": "Paper-style (raw) versus the best radial recipe AP (whole recipe)"},
+   {"candidate": "P17-paper", "vs": "AP", "question": "Paper-style (PCA) versus the best radial recipe AP (whole recipe)"}
+  ],
+  "complete_model": {
+   "id": "S",
+   "fft_config": "config/fft_ablations.json",
+   "fft_set": "C0+R0",
+   "change": "all22 + energy + legacy radial + original C0+R0 FFT (numerical winner of the updated FFT report)",
+   "mandatory": ["P0", "P17-paper"],
+   "alternatives": ["P17-raw", "P17-amp"]
+  }
  }
 }

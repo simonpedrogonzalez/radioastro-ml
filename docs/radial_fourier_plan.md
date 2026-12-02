@@ -1,6 +1,6 @@
 # Radial Fourier features: angular structure across radii
 
-Status: implementation plan, reviewed and corrected 2026-12-01. Implemented 2026-12-01 (§7); production extraction and training are pending. Companion: [radii and polar-grid ablations](radii_ablation_plan.md).
+Status: core implementation and first production campaign complete; results in [polar-ablations-v1](</Users/u1528314/Documents/chpc-radioastroml-sync/reports/ml-runs/polar-ablations-v1/report.html>). **§8 adds the paper-style comparison requested 2026-12-02; implemented 2026-12-02 (§8 Implementation), not yet extracted or trained on CHPC.** Companion: [radii and polar-grid ablations](radii_ablation_plan.md).
 
 **Decision:** do image-space angular harmonics improve prediction beyond all22 and ordinary radial profiles? Which channel, angular orders and representation help, and which combinations retain their benefit?
 
@@ -133,18 +133,18 @@ The report must state whether the gain came from radial means, angular strength,
 After the core tests, allow only focused follow-ups with a named comparator:
 
 - **Engineered summary — one configuration, if H10 improves on H10-control under the common decision rule:** per channel/order, replace ring amplitudes and adjacent products by maximum amplitude, `sum(A_j r_mid,j)/sum(A_j)` and real/imaginary sums of adjacent cross-products. Add the dominant order, defined by the largest area-weighted mean `A_jm²` on the intersection of rings supporting all compared orders, one-hot encoded per channel. Zero amplitude or empty common support makes that summary missing. Keep H0 unchanged and compare against H10. This tests compression/persistence without unstable decay fits on a few bins.
-- **PCA — one configuration, if the best-J harmonic finalist beats its non-angular control and has more than 16 harmonic columns:** train-only standardization, `k=min(16, k95, numerical_rank)`, where k95 reaches 95% variance and rank is capped by training rows minus one. Report achieved variance when the cap prevents 95%. Preserve H0 and ordinary features unchanged, and use no raw wrapped phase angles. Fit imputation/scaling/PCA separately inside each training OOF fold and on full train for final experts and the meta-model's input coordinates. OOF predictions stay in target coordinates even when fold PCA bases differ. Implement this optional path correctly or leave it explicitly pending rather than applying full-train PCA to held-out OOF expert rows. Compare against that exact uncompressed finalist.
+- **Original optional PCA check (superseded for the new paper branch by mandatory §8 tests):** one configuration, if the best-J harmonic finalist beats its non-angular control and has more than 16 harmonic columns. Use train-only standardization, `k=min(16, k95, numerical_rank)`, where k95 reaches 95% variance and rank is capped by training rows minus one. Report achieved variance when the cap prevents 95%. Preserve H0 and ordinary features unchanged, and use no raw wrapped phase angles. Fit imputation/scaling/PCA separately inside each training OOF fold and on full train for final experts and the meta-model's input coordinates. OOF predictions stay in target coordinates even when fold PCA bases differ. Implement this optional path correctly or leave it explicitly pending rather than applying full-train PCA to held-out OOF expert rows. Compare against that exact uncompressed finalist. This gate did not trigger in v1; it does not establish that profile PCA is unhelpful.
 - **Shared best radii — at most two configurations:** if the radii campaign selects new bin boundaries, recompute the selected harmonic recipe and its mu/L1 controls on those boundaries (still excluding the unresolved centre and clipping to complete support). Compare each corresponding joint finalist with fixed versus shared radii. This tests the whole binning recipe, not an isolated angular gain, because the radial controls also change. Use it for choosing a final feature set, without a new mechanistic claim or another full bin sweep.
 
 Implementation uses `scripts/features/radial_fourier.py`, `config/radial_fourier_ablations.json`, and the shared geometry/extractor/runner in the companion plan. Save coefficients as reusable intermediates: different orders, magnitudes, Cartesian components, summaries and combinations should not reread FITS or recompute the polar image. Keep clear prefixes for `radial.*`, `polar_cell.*`, `radial_fourier.*` and existing `fft.*`.
 
 Tests should cover the analytical fixtures above and a small end-to-end train/val smoke, including all-target metrics, J reconstruction, row identity, train-only references, missing values and stale-cache rejection. No production implementation or training is performed by this document.
 
-**Budget across both plans:** 19 radii + 16 harmonic individual configurations, at most 4+4 within-family combinations, 10 joint configurations and 3 checks against the completed FFT incumbent = **56 configurations / 168 MLP seed fits**, before exact-result reuse, plus XGB tuning/OOF work. The optional field-relative radii, summary, PCA and two shared-radius checks add at most five configurations: **hard ceiling 61 configurations / 183 MLP fits**. All support and matched-control fits above are included. The existing energy–FT interaction bootstrap needs no new fits. Log skips and aliases, and estimate actual wall time from measured fits. The previous FFT report records approximately 49–89 seconds per configuration on its run environment; measure again rather than assuming the larger polar inputs cost the same. Conditional checks are not an automatic extra sweep.
+**Original campaign budget across both plans (§§1–7; §8 has a separate incremental budget):** 19 radii + 16 harmonic individual configurations, at most 4+4 within-family combinations, 10 joint configurations and 3 checks against the completed FFT incumbent = **56 configurations / 168 MLP seed fits**, before exact-result reuse, plus XGB tuning/OOF work. The optional field-relative radii, summary, PCA and two shared-radius checks add at most five configurations: **hard ceiling 61 configurations / 183 MLP fits**. All support and matched-control fits above are included. The existing energy–FT interaction bootstrap needs no new fits. Log skips and aliases, and estimate actual wall time from measured fits. The previous FFT report records approximately 49–89 seconds per configuration on its run environment; measure again rather than assuming the larger polar inputs cost the same. Conditional checks are not an automatic extra sweep.
 
 ## 7. Implementation (2026-12-01)
 
-Shared geometry, extractor and driver: see [radii plan §7](radii_ablation_plan.md#7-implementation-2026-12-01). No production extraction or training has been run.
+Shared geometry, extractor and driver: see [radii plan §7](radii_ablation_plan.md#7-implementation-2026-12-01). The core campaign has now run; §8 remains a proposed extension.
 
 - `scripts/features/radial_fourier.py`, per geometry and channel (C, R, PSF/max|PSF| on its own centre):
   - **Rings:** the §2 edges, clipped to r_full.
@@ -183,3 +183,132 @@ Shared geometry, extractor and driver: see [radii plan §7](radii_ablation_plan.
     - A simpler configuration equivalent on both eC and J replaces the choice only if it passes the guard too.
     - This also applies to future FFT reports.
   - Missing complex coefficients are nan+nanj, so H8/H9 orientation and pooled orientation never turn a missing coefficient into a zero imaginary (or real) part.
+
+## 8. Paper-style profiles and PCA: compare with the current version
+
+**Question:** does a closer implementation of [Odewahn et al., §2.2–2.3](https://arxiv.org/pdf/astro-ph/0110275)—17 regular radial bins, locally normalized harmonic amplitudes, phase profiles and profile PCA—outperform our coarse harmonic features? Run the PCA versions regardless of how their uncompressed counterpart performs. This is a small new comparison, not a repeat of the full sweep.
+
+### What follows the paper, and what must differ
+
+| Part | Paper | New `Paper17` branch |
+|---|---|---|
+| Coefficients | Cosine/sine moments, orders 1–5 | Same equations and order ceiling; keep the existing resolution guard. |
+| Radial profiles | 17 equal-width annuli to an outer optical isophote | 17 equal-width bins over `[0.5, r_full)` for each C/R channel. Keep the complete aperture fixed for comparison; a signed residual has no equivalent optical isophote. |
+| Geometry | Galaxy-isophote ellipses; angle relative to the galaxy major axis | Catalogue centre and beam-aligned coordinates, as in H3. This is beam normalization, not galaxy deprojection. |
+| Relative amplitude | `abs(z_jm) / mu_j` | `abs(z_jm) / L1_j`, with L1 computed before signed cancellation. This agrees with the paper's denominator for nonnegative images and remains defined for signed rings with zero mean. |
+| Phase | Phase angle versus radius | Same angle information, encoded by cosine/sine of `atan2(b,a)` to avoid a wrap discontinuity. |
+| Compression | PCA of individual amplitude/phase radial profiles | Train-only PCA per channel/order/profile, up to three components per profile; mandatory comparison with raw profiles. |
+
+Call this **paper-style, adapted for signed radio images**, not an exact reproduction of the galaxy classifier. In particular, it does not test fitted galaxy ellipses or an isophotal outer cutoff. Do not silently reuse the current four/five rings or the global-PCA recipe from §6.
+
+### Freeze the feature definition
+
+- Reuse C/s and R/s, the current interpolation, radial area weighting, adaptive angles and complete-ring checks. Set edges to `linspace(0.5, r_full, 18)`. Report each bin width in beam units; 17 bins do not imply 17 independent resolved regions. Exclude PSF harmonics here so they cannot account for a claimed C/R gain.
+- Let `u_jm=abs(z_jm)/L1_j`. Compute the ratio after rescaling that ring's samples by their maximum absolute value, avoiding absolute underflow. An exactly zero ring has zero amplitudes and undefined phase; unavailable rings/orders remain missing. Retain the unnormalized radial means, L1, channel Q and intensity scale as controls. On supported rings, `0 <= u <= 2` is an analytic check, not a clipping rule.
+- For phase use `psi=atan2(b,a)=m*theta0`, represented by `(cos(psi),sin(psi))`. Mark phase missing when `abs(z) <= 0.05*Q` of that channel, a threshold frozen before validation selection to suppress weak, unstable directions. Carry the same phase-availability flags in all three angular arms below, including the amplitude-only control. This circular encoding and threshold are explicit adaptations; do not call them the paper's literal scalar-angle PCA.
+- For each C/R channel and supported order, PCA the 17-value amplitude profile separately. PCA the concatenated cosine/sine phase profile as one 34-value group. Fit training-median imputation and mean centring within each group; keep `min(3, numerical_rank, n_fit_rows-1)` components, without whitening or a validation-tuned variance threshold. Drop all-missing training columns and report retained variance and dimensions. Keep nonangular controls and availability flags outside PCA.
+- Fit preprocessing separately inside each training OOF fold, then refit on full train for validation prediction. Never stack PC coordinates from differently fitted fold bases as if their axes matched. OOF expert predictions remain in target coordinates; any direct PC inputs to the meta-model must use one declared basis fitted on train only. Keep the existing train/val split, targets, J scales, seeds 42–44 and model/tuning budget fixed.
+
+### Four individual configurations
+
+Every row includes all22 and the same new nonangular controls. `P0` means log10(s), 17-bin C/R means and L1, Q, zero flags and geometric availability; it contains no harmonic amplitudes or phases.
+
+| ID | Added angular information | Comparison and decision |
+|---|---|---|
+| `P0` | None | Control for the new radial summaries. |
+| `P17-raw` | All normalized amplitudes and circular phase profiles | Versus P0: does the uncompressed paper-style representation help? |
+| `P17-amp` | PCA scores of amplitude profiles only | Versus P0: do compressed angular strengths help? |
+| `P17-paper` | Amplitude-profile PCA plus phase-profile PCA | Versus P17-raw: does compression help? Versus P17-amp: does phase add value after compression? |
+
+Compare P17-raw and P17-paper directly with H3, and with the best radial recipe AP. These are **whole-recipe comparisons**: they cannot attribute a difference specifically to 17 bins because normalization, orders and phase representation also changed. No bin-count, PCA-rank or geometry sweep in this extension.
+
+### Does it help the complete model?
+
+Use `S = all22 + energy + legacy radial + original C0+R0 FFT`, the numerical winner of the updated FFT report. This replaces the earlier redesigned-FFT incumbent **for this new comparison**.
+
+Always fit `S + P0` and `S + P17-paper`, even if the paper arm is weak individually. Compare the latter both with S (practical benefit) and with S+P0 (angular benefit beyond new radial summaries). Merge duplicate columns once; P17-paper already includes P0. Also test **at most one** alternative on S: choose P17-raw or P17-amp only if it has lower individual eC than P17-paper; if neither does, choose one with lower J, otherwise skip. Break ties by fewer inputs. Keep P17-paper as the mandatory reference.
+
+**Incremental ceiling: 10 configurations / 30 MLP seed fits**, plus the unchanged XGB/OOF work: four individual arms, up to three complete-model arms, and up to three reference refits (H3, AP, S). Reuse references only when rows/order, feature definitions, preprocessing, seeds and fitting provenance match; never substitute rounded HTML scores for paired predictions. No old sweep is rerun.
+
+### Evidence required in the report
+
+- Lead with eC and J, then all 11 target metrics and the two eC slices. Show paired source-bootstrap intervals and separate numerical winners from supported gains. Answer: **paper-style versus current; compressed versus raw; phase versus amplitudes; added value in the complete model**.
+- For one fixed training control and its amplitude-corrupted counterpart, show coarse versus 17-bin boundaries, amplitude and phase versus radius, and PCA-reconstructed profiles. Show missing/unresolved modes and suppressed weak phases. Include both C and R, a signed reconstruction, and retained-variance counts; these figures illustrate the representation, not validation performance.
+- Before ML, verify the paper's amplitude formula on nonnegative analytic rings, signed zero-mean rings, zero images, phase wrap and varying phase across radius; repeat the sampling check on the finer grid. Check train-only PCA provenance and missing-profile handling. Change cache keys for binning, normalization, phase rules and PCA settings; retain the original features and reports.
+
+Planned: extend `scripts/features/radial_fourier.py`, `config/radial_fourier_ablations.json`, `ml/radial_ablation.py` and its report. **This section specifies work to implement; no new extraction, PCA fit or model training has been performed.**
+
+### §8 Implementation (2026-12-02)
+
+| File | Role |
+|---|---|
+| `scripts/features/paper_profiles.py` (new) | 17 bins `linspace(0.5, r_full, 18)` of the beam geometry, C and R sampled together with `radial_fourier.ring_profiles` (same interpolation, weights, adaptive angles, complete-ring rule) and `coefficients`; orders 1–5 under `radial_fourier.max_order`. Columns `paper.{C,R}.r{j}.{valid,mu,L1}`, `.m{m}.{u,cos,sin,ok}`, `paper.{C,R}.{Q,zero}`, `paper.{r_full,width}`. |
+| `scripts/features/extract_paper_profiles.py` (new) | Separate table + sidecar (sampling check on the 17-bin grid, bin widths in beam units, phase kept/suppressed counts, max u); `--preview` figure. |
+| `ml/profile_pca.py` (new) | Group PCA and the fit path for PCA arms. |
+| `config/radial_fourier_ablations.json` | `paper`: the four arms, eight planned comparisons, complete model S. |
+| `ml/radial_ablation.py`, `ml/fft_ablation.py` (Runner), `ml/radial_ablation_report.py` | Stages `paper` and `paper-complete`, table gate, PCA dispatch, report §7. |
+
+Decisions:
+- **Why a new module instead of extending `radial_fourier.py`:** any edit to the polar extractor's hashed files makes the completed polar tables, and every fit tied to them, refuse to resume. The new table shares the hashed sampling code by import, and its own hash covers `radial_fourier.py`.
+- **Rescaling:** u is computed from the ring's radially averaged angular profile divided by max(max |profile|, L1). Identical to the unscaled ratio in exact arithmetic; it only avoids underflow.
+- **Missing values:**
+  - u is missing for an unavailable bin or an unsupported order, and 0 for an exactly zero ring.
+  - cos/sin are missing when the bin is unavailable, the order unsupported, the ring zero, or |z| ≤ 0.05 Q.
+  - `ok` is 1 when the phase is kept, 0 when it is suppressed or the bin is unavailable, and missing for an unsupported order. Columns missing in every training row are dropped as everywhere else.
+- **Arms:**
+  - **P0:** log10 s + `paper.*.{valid,mu,L1}` + Q + zero.
+  - **P17-raw:** P0 + every `ok`, u, cos and sin.
+  - **P17-amp:** P0 + every `ok` + 10 amplitude groups (C/R × m), 17 columns each.
+  - **P17-paper:** P17-amp + 10 phase groups (cos then sin), 34 columns each.
+- **PCA (fit time, `ml/profile_pca.py`):**
+  - Per group: training median imputation and mean centring.
+  - k = min(3, numerical rank, n − 1), no whitening, sign fixed (largest |loading| positive).
+  - The full-train basis feeds the XGB grid search, the validation experts and the MLP inputs.
+  - Each of the 3 OOF folds (the same source GroupKFold) refits the basis on its own training rows; its experts are trained and predict through that basis. Only expert predictions (target space) are stacked.
+  - Everything else is the shared `image_feature_experiment.fit_set`: only `multitask.expert_stage` is swapped for the fold-local version during the fit. `multitask.py` and `fit_set` are untouched, so every completed fit keeps its key.
+  - `configs/<id>/pca.json` records the groups, dropped all-missing columns, rank, components and retained variance for the full basis and each fold.
+- **Resume keys:**
+  - A paper definition carries the table's code hash, and for PCA arms the PCA settings and source hash.
+  - The matrix hash of a PCA arm includes its groups, so P17-raw and P17-paper (identical raw matrices) are never aliased.
+  - The leaderboard's input count for a PCA arm is its maximum post-compression count.
+- **Complete model:**
+  - S = `settings(L)` legacy radial + energy + `C0+R0` from `config/fft_ablations.json`.
+  - Fitted: S, S + P0 and S + P17-paper.
+  - At most one alternative: P17-raw or P17-amp if its individual eC is below P17-paper's, otherwise if its J is, otherwise skipped. Ties go to fewer inputs.
+  - Report comparisons: each arm vs S; each angular arm vs S + P0; the alternative vs S + P17-paper.
+  - S is added to the recommendation references.
+  - H3 and AP come from the same output (reused, not refitted).
+- **Report §7:**
+  - the comparison table and the alternative rule;
+  - PCA dimensions and retained variance (full basis and per fold);
+  - table checks (sampling, bin widths, phase kept/suppressed counts, max u);
+  - the representation figure.
+  The Answer box gains four §8 bullets: paper vs current, compressed vs raw, phase vs amplitudes, complete model.
+- **Figure:**
+  - Source: the first training source with a control and a mask-1 (amplitude-only) row in the same slot.
+  - Panels: C and R with the 17 bins over the coarse rings, the signed reconstruction from the stored columns, amplitude and phase profiles with suppressed phases marked, and PCA reconstructions from the full-train table basis.
+
+Checks (`tests/test_paper_profiles.py`, 19 tests):
+- the analytic fixtures above;
+- u ≤ 2 on signed noise;
+- the sampling check passes on a smooth image and fails on an empty aperture;
+- reconstruction;
+- that the polar hashes exclude the new code;
+- PCA rank, missing-column and n − 1 caps, training-median imputation, row independence and deterministic sign;
+- fold bases fitted on exactly the fold-training rows, and the no-PCA path equal to `multitask.expert_stage` bit for bit;
+- builder arms, groups, the no-alias hash, definitions, and the alternative rule.
+
+Local smoke (1 real source, 85 rows, fake 5 sources for folds):
+- extraction 5 s per split, sampling check PASS (worst 0.015 of tolerance);
+- bin width 1.02 beam FWHM;
+- every u ≤ 2.
+
+Observation from the smoke figure: with the frozen 5% floor most C phases are suppressed, because C's Q is dominated by the bright core. R phases are mostly kept.
+
+On CHPC (fits only the ≤ 8 new configurations; everything else in `polar-ablations-v1` is reused):
+```
+bin/submit ml-cpu python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-train --output runs/polar-ablations-v1/paper_train.npz --jobs 8
+bin/submit ml-cpu python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-val --output runs/polar-ablations-v1/paper_val.npz --jobs 8
+bin/submit ml-cpu python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-train --preview runs/polar-ablations-v1/paper_preview.png --table runs/polar-ablations-v1/paper_train.npz
+bin/submit ml-cpu python -m ml.radial_ablation --output ml/runs/polar-ablations-v1 --jobs 8
+```

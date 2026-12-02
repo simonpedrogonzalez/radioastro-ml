@@ -17,6 +17,15 @@ Stages (each needs the previous one complete):
              finalists = lowest eC and J among recipes containing harmonics.
   combined   G+R*+H*, G+R*+matched controls, A+H3 and A+H0 (<= 10); then the frozen FFT incumbent
              all22 + energy + legacy radial + F and up to two joint finalists + energy + F (<= 3).
+  paper      Fourier plan §8, needs the paper-profile tables (scripts.features.extract_paper_profiles) and complete
+             radii + harmonics stages: P0, P17-raw, P17-amp, P17-paper (PCA arms fitted by ml.profile_pca with
+             fold-local bases); then S = all22 + energy + legacy radial + original C0+R0 FFT, S + P0, S + P17-paper and
+             at most one alternative (P17-raw or P17-amp: lower individual eC than P17-paper, else lower J) (<= 4).
+
+  # §8 tables and figure (separate from the polar tables, which stay valid)
+  python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-train --output runs/polar-ablations-v1/paper_train.npz --jobs 8
+  python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-val --output runs/polar-ablations-v1/paper_val.npz --jobs 8
+  python -m scripts.features.extract_paper_profiles --run runs/dataset-v2-matched-train --preview runs/polar-ablations-v1/paper_preview.png --table runs/polar-ablations-v1/paper_train.npz
 Every configuration is all22 (+ dirty task) + columns, fitted with ml.image_feature_experiment.fit_set (xgb_mlp,
 seeds 42/43/44), selected on validation. Columns missing in every training row are dropped (same on val).
 """
@@ -32,13 +41,15 @@ import numpy as np
 from ml import fft_ablation as fa
 from ml import image_feature_experiment as ife
 from ml import multitask as mt
-from scripts.features import extract_polar_features as xp, radial_fourier as rf, radial_variants as rv
+from ml import profile_pca
+from scripts.features import extract_paper_profiles as xpp, extract_polar_features as xp, paper_profiles as pp
+from scripts.features import radial_fourier as rf, radial_variants as rv
 from scripts.features.extract import file_sha256
 from scripts.features.polar_geometry import GEOMETRIES
 from scripts.preprocessing.schema import atomic_write_json
 
 CONFIGS = dict(radii="config/radii_ablations.json", harmonics="config/radial_fourier_ablations.json")
-MAX_FITS = dict(radii=19 + 4, harmonics=16 + 4, combined=10 + 3)
+MAX_FITS = dict(radii=19 + 4, harmonics=16 + 4, combined=10 + 3, paper=4 + 4)
 
 
 # ---------------------------------------------------------------- recipes
@@ -124,10 +135,11 @@ class Builder:
     """Input matrices: all22 + polar columns (radii and/or harmonic recipe) + optional energy block and frozen FFT
     columns. Identical names are merged once (values must be identical); all-NaN training columns are dropped."""
 
-    def __init__(self, train, val, polar, image=None, fft=None):
+    def __init__(self, train, val, polar, image=None, fft=None, paper=None):
         self.train, self.val, self.image, self.fft = train, val, image, fft
         self.col = {n: j for j, n in enumerate(polar["train"]["names"])}
-        self.polar = polar
+        self.polar, self.paper_tables = polar, paper
+        self.pcol = {n: j for j, n in enumerate(paper["train"]["names"])} if paper else {}
         self.control = np.asarray(train["mask"]) == 0
         self.fft_builder = fa.Builder(train, val, fft, image) if fft else None
         self.dropped = {}
@@ -235,13 +247,36 @@ class Builder:
                         out += [(f"{p}.re{sfx}", tuple(c.real for c in cross)), (f"{p}.im{sfx}", tuple(c.imag for c in cross))]
         return out
 
+    def paper(self, p):
+        """(columns, PCA groups) of one §8 arm: P0 = log10 s + 17-bin controls; raw = + u, cos/sin, phase flags;
+        amp = + amplitude-profile groups + flags; paper = + amplitude and phase-profile groups + flags."""
+        P = lambda n: (self.paper_tables["train"]["X"][:, self.pcol[n]], self.paper_tables["val"]["X"][:, self.pcol[n]])
+        out = [("energy.log10_s", self.T("energy.log10_s"))] + [(n, P(n)) for n in pp.controls()]
+        groups = []
+        if p["arm"] == "P0":
+            return out, groups
+        out += [(n, P(n)) for n in pp.phase_flags()]
+        for ch in pp.CHANNELS:
+            for m in range(1, pp.ORDERS + 1):
+                if p["arm"] == "raw":
+                    out += [(n, P(n)) for n in pp.amplitude_group(ch, m) + pp.phase_group(ch, m)]
+                    continue
+                kinds = (("amp", pp.amplitude_group),) + ((("phase", pp.phase_group),) if p["arm"] == "paper" else ())
+                for kind, f in kinds:
+                    out += [(n, P(n)) for n in f(ch, m)]
+                    groups.append((f"paper.{ch}.m{m}.{kind}", f(ch, m)))
+        return out, groups
+
     def build(self, d):
         cols = {}
-        parts = []
+        parts, groups = [], []
         if d.get("radii"):
             parts += self.radii(d["radii"])
         if d.get("harmonic"):
             parts += self.harmonic(d["harmonic"])
+        if d.get("paper"):
+            got, groups = self.paper(d["paper"])
+            parts += got
         if d.get("energy"):
             n, a, v = ife.block_columns("energy", self.image["train"], self.image["val"], self.control, "R")
             parts += [(x, (a[:, i], v[:, i])) for i, x in enumerate(n)]
@@ -260,7 +295,16 @@ class Builder:
         names = np.asarray(list(map(str, self.train["feature_names"])) + keep)
         tr = np.column_stack([self.train["X"]] + [cols[n][0][:, None] for n in keep])
         va = np.column_stack([self.val["X"]] + [cols[n][1][:, None] for n in keep])
-        return dict(self.train, X=tr, feature_names=names), dict(self.val, X=va, feature_names=names)
+        out_tr, out_va = dict(self.train, X=tr, feature_names=names), dict(self.val, X=va, feature_names=names)
+        index = {n: j for j, n in enumerate(names)}
+        groups = [(g, [index[n] for n in members if n in index]) for g, members in groups]
+        groups = [(g, idx) for g, idx in groups if idx]
+        if groups:
+            out_tr["pca_groups"] = groups
+            n_grouped = sum(len(idx) for _, idx in groups)
+            out_tr["n_model_inputs"] = tr.shape[1] - n_grouped + sum(min(profile_pca.MAX_COMPONENTS, len(idx))
+                                                                     for _, idx in groups)
+        return out_tr, out_va
 
 
 # ---------------------------------------------------------------- tables and gates
@@ -277,6 +321,36 @@ def load_polar(path, root, data, split):
     t["info"] = json.loads(side.read_text()) if side.exists() else None
     t["path"] = str(ife._resolve(path))
     return t
+
+
+def load_paper(path, root, data, split):
+    t = ife.load_table(path, root, data, split)
+    if t["names"] != list(pp.NAMES):
+        raise ValueError(f"{path}: columns differ from paper_profiles.NAMES (re-extract)")
+    with np.load(ife._resolve(path), allow_pickle=False) as z:
+        t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
+    if version != pp.FEATURE_VERSION:
+        raise ValueError(f"{path}: feature version {version}, code is {pp.FEATURE_VERSION} (re-extract)")
+    side = ife._resolve(str(path) + ".json")
+    t["info"] = json.loads(side.read_text()) if side.exists() else None
+    t["path"] = str(ife._resolve(path))
+    return t
+
+
+def paper_problems(paper):
+    """Same gate as the polar tables, for the §8 tables (checked only when they are used)."""
+    problems = []
+    if paper["train"]["code_sha256"] != paper["val"]["code_sha256"]:
+        problems.append("train and validation paper tables were extracted with different feature code")
+    if json.loads(paper["train"]["code_sha256"]) != xpp.code_sha256():
+        problems.append("paper tables were extracted with different feature code than the current files (re-extract)")
+    for split in ("train", "val"):
+        info = paper[split]["info"]
+        if info is None:
+            problems.append(f"{split} paper sidecar .json missing")
+        elif not info["sampling_check"]["passed"]:
+            problems.append(f"{split} paper sampling check FAILED: {info['sampling_check']['sources']}")
+    return problems
 
 
 def check_prerequisites(polar):
@@ -339,7 +413,13 @@ def run(a):
     if image and all(ife._resolve(p).exists() for p in (a.fft_train, a.fft_val)):
         fft = dict(train=fa.load_fft_table(a.fft_train, a.train, train, "train"),
                    val=fa.load_fft_table(a.fft_val, a.val, val, "val"))
-    builder = Builder(train, val, polar, image, fft)
+    paper = None
+    if all(ife._resolve(p).exists() for p in (a.paper_train, a.paper_val)):
+        paper = dict(train=load_paper(a.paper_train, a.train, train, "train"),
+                     val=load_paper(a.paper_val, a.val, val, "val"))
+        if not (a.report_only or a.dry_run) and paper_problems(paper):
+            raise SystemExit("Not starting the paper-style stage:\n  " + "\n  ".join(paper_problems(paper)))
+    builder = Builder(train, val, polar, image, fft, paper)
     if a.dry_run:
         return dry_run(docs, builder)
     provenance = dict(train_npz=file_sha256(ife._resolve(a.train) / "train.npz"),
@@ -359,10 +439,12 @@ def run(a):
         stages.update({"harmonics": ids, "harmonics-comb": combos}); selection["harmonics"] = info; defs.update(d)
         if info.get("complete") and a.until != "harmonics":
             combined(docs, runner, analysis, stages, selection, defs, fft is not None)
+        if info.get("complete") and a.until == "paper":
+            paper_stage(docs, runner, analysis, stages, selection, defs, paper, fft is not None)
     atomic_write_json(output / "stages.json", dict(stages=stages, selection=selection, seeds=seeds, definitions=defs,
                                                     provenance=provenance, dropped=builder.dropped))
     rep.write(output, docs, runner.registry, stages, selection, defs, seeds, val, polar, analysis,
-              fft_output=ife._resolve(a.fft_ablation_output) if a.fft_ablation_output else None)
+              fft_output=ife._resolve(a.fft_ablation_output) if a.fft_ablation_output else None, paper=paper)
     print("Polar ablation report:", output / "report.html", flush=True)
 
 
@@ -421,6 +503,56 @@ def combined(docs, runner, analysis, stages, selection, recipes, with_fft):
             stages["incumbent"].append(cid); recipes[cid] = d
 
 
+def paper_definition(arm, paper):
+    """Definition of one §8 arm; the table code and (for PCA arms) the fitting-time PCA code enter the resume key."""
+    d = dict(arm=arm, table_code=paper["train"]["code_sha256"])
+    if arm in ("amp", "paper"):
+        d["pca"] = dict(max_components=profile_pca.MAX_COMPONENTS, code=profile_pca.code_hash())
+    return d
+
+
+def paper_alternative(an, total):
+    """Plan §8: P17-raw or P17-amp only if its individual eC is lower than P17-paper's; else one with lower J; else
+    none. Ties: fewer inputs."""
+    alts = ("P17-raw", "P17-amp")
+    for k in ("eC", "J"):
+        better = [c for c in alts if an.point[c][k] < an.point["P17-paper"][k]]
+        if better:
+            return min(better, key=lambda c: (an.point[c][k], total[c], c)), f"lower individual {k} than P17-paper"
+    return None, "neither P17-raw nor P17-amp has lower individual eC or J than P17-paper: skipped"
+
+
+def paper_stage(docs, runner, analysis, stages, selection, recipes, paper, with_fft):
+    pdoc = docs["harmonics"]["paper"]
+    if paper is None:
+        selection["paper"] = "skipped: no paper-profile tables (--paper-train/--paper-val)"
+        return
+    todo = [(c["id"], dict(paper=paper_definition(c["arm"], paper)), c["change"]) for c in pdoc["configs"]]
+    stages["paper"] = []
+    for i, (cid, d, change) in enumerate(todo):
+        if runner.ensure(cid, d, dict(stage="paper", change=change), len(todo) - i - 1) is not None:
+            stages["paper"].append(cid); recipes[cid] = d
+    if len(stages["paper"]) < len(todo):
+        return
+    cm = pdoc["complete_model"]
+    if not with_fft:
+        selection["paper"] = "complete-model arms skipped: no FFT/energy tables (--fft-train/--fft-val/--image-train/--image-val)"
+        return
+    an, total = analysis.of(stages["paper"]), analysis.total(stages["paper"])
+    alt, why = paper_alternative(an, total)
+    fdoc = fa.load_recipes(cm["fft_config"])
+    S = dict(radii=settings(docs["radii"], ["L"]), energy=True, fft=next(c for c in fdoc["configs"]
+                                                                          if c["id"] == cm["fft_set"])["columns"])
+    arms = list(cm["mandatory"]) + ([alt] if alt else [])
+    selection["paper"] = dict(S=cm["change"], fft_set=cm["fft_set"], alternative=alt, rule=why)
+    todo = [(cm["id"], S, cm["change"], None)] + [(f"{cm['id']} + {x}", dict(S, paper=recipes[x]["paper"]),
+                                                   f"{cm['id']} + {x} columns", x) for x in arms]
+    stages["paper-complete"] = []
+    for i, (cid, d, change, arm) in enumerate(todo):
+        if runner.ensure(cid, d, dict(stage="paper-complete", change=change, arm=arm), len(todo) - i - 1) is not None:
+            stages["paper-complete"].append(cid); recipes[cid] = d
+
+
 def dry_run(docs, builder):
     n22 = builder.train["X"].shape[1]
     for fam, doc in docs.items():
@@ -431,6 +563,13 @@ def dry_run(docs, builder):
             vs = [x["vs"] for x in doc["comparisons"] if x["candidate"] == c["id"]]
             print(f"  {c['id']:<13} +{tr['X'].shape[1] - n22:>4} columns  vs {', '.join(vs) or '-':<22} "
                   f"edit={bool(c.get('edit'))}  {json.dumps(c['set'])}")
+    if builder.paper_tables:
+        print("== paper (Fourier plan §8)")
+        for c in docs["harmonics"]["paper"]["configs"]:
+            tr, _ = builder.build(dict(paper=dict(arm=c["arm"])))
+            print(f"  {c['id']:<10} +{tr['X'].shape[1] - n22:>4} raw columns, "
+                  f"{tr.get('n_model_inputs', tr['X'].shape[1]) - n22:>4} model inputs (at most), "
+                  f"{len(tr.get('pca_groups', []))} PCA groups")
     print("Maximum fits:", MAX_FITS, "=", sum(MAX_FITS.values()), "configurations x", 3, "seeds (B and G alias)")
 
 
@@ -446,10 +585,13 @@ def main(argv=None):
     ap.add_argument("--fft-val", default="runs/fft-ablations-v1/val.npz")
     ap.add_argument("--fft-ablation-output", default="ml/runs/fft-ablations-v1",
                     help="completed FFT ablation (saved predictions) for the no-training energy x FFT interaction check")
+    ap.add_argument("--paper-train", default="runs/polar-ablations-v1/paper_train.npz",
+                    help="§8 paper-style profile table (scripts.features.extract_paper_profiles); stage skipped if absent")
+    ap.add_argument("--paper-val", default="runs/polar-ablations-v1/paper_val.npz")
     ap.add_argument("--output", required=True)
     ap.add_argument("--seeds", nargs="+", type=int)
     ap.add_argument("--jobs", type=int, default=8)
-    ap.add_argument("--until", choices=("radii", "harmonics", "combined"), default="combined")
+    ap.add_argument("--until", choices=("radii", "harmonics", "combined", "paper"), default="paper")
     ap.add_argument("--dry-run", action="store_true", help="print resolved recipes and column counts; no fitting")
     ap.add_argument("--report-only", action="store_true", help="no fitting; report what is complete")
     run(ap.parse_args(argv))
