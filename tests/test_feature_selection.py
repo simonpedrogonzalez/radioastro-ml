@@ -161,6 +161,19 @@ class ManifestJoin(unittest.TestCase):
                                                                  ("ext", "r2", "t/ext/fft_val.npz")])
 
 
+class PolarSamplingGate(unittest.TestCase):
+    def test_harmonic_sampling_check_gates_only_when_asked(self):
+        info = lambda ok: dict(sampling_check=dict(passed=ok, sources={"s1": dict(passed=ok)}))
+        code = json.dumps(xp.code_sha256(), sort_keys=True)
+        polar = dict(train=dict(code_sha256=code, info=info(False)), val=dict(code_sha256=code, info=info(True)))
+        with self.assertRaises(SystemExit):
+            ra.check_prerequisites(polar)
+        ra.check_prerequisites(polar, sampling=False)                  # radii-only callers pass
+        polar["val"]["info"] = None                                     # the sidecar is still required
+        with self.assertRaises(SystemExit):
+            ra.check_prerequisites(polar, sampling=False)
+
+
 class Metrics(unittest.TestCase):
     def test_point_values_reproduce_task_metrics_and_losses(self):
         val = data(300, 3)

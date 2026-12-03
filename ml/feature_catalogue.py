@@ -183,13 +183,17 @@ def joined(loader, files, data, split):
         elif "sampling_check" in first["info"]:
             out["info"] = dict(first["info"], sampling_check=dict(
                 passed=all(i["sampling_check"]["passed"] for i in infos),
-                sources=[x for i in infos for x in i["sampling_check"].get("sources", [])]))
+                sources=[x for i in infos for x in i["sampling_check"].get("sources", [])],
+                failed={x: v for i in infos for x, v in i["sampling_check"].get("sources", {}).items()
+                        if not v["passed"]}))
     return out
 
 
-def load_tables(cfg, train, val, need):
+def load_tables(cfg, train, val, need, harmonics=True):
     """Load the tables `need` names with the ablations' loaders and gates (per dataset part, then joined). Raises
-    SystemExit on a missing table or a failed gate. Returns ({table: {train, val, ...}}, {table: code/file hashes})."""
+    SystemExit on a missing table or a failed gate. Returns ({table: {train, val, ...}}, {table: code/file hashes}).
+    harmonics=False (no harmonic:/paper: unit selected): the polar harmonic sampling check does not gate, because it
+    covers only radial_fourier columns; a failure is printed and recorded in the polar provenance."""
     need = set(need) | ({"fft"} if need & {"peaks", "phase"} else set()) | ({"polar"} if "paper" in need else set())
     missing = [k for k in ORDER if k in need and not available(cfg, k)]
     if missing:
@@ -213,7 +217,13 @@ def load_tables(cfg, train, val, need):
         T["phase"]["checks"] = {s: fa.phase_table_checks(T["phase"][s]["X"], T["fft"][s], f"{s} phase tables")
                                 for s in ("train", "val")}
     if "polar" in T:
-        ra.check_prerequisites(T["polar"])
+        ra.check_prerequisites(T["polar"], sampling=harmonics)
+        failed = {s: T["polar"][s]["info"]["sampling_check"].get("failed") for s in ("train", "val")
+                  if not T["polar"][s]["info"]["sampling_check"]["passed"]}
+        if failed and not harmonics:
+            print("Polar harmonic (radial_fourier) sampling check FAILED but does not gate: no harmonic units selected."
+                  " Parts/sources:", json.dumps(failed), flush=True)
+            code["polar"]["harmonic_sampling_check"] = dict(passed=False, gating=False, sources=failed)
     if "paper" in T:
         bad = ra.paper_problems(T["paper"])
         if bad:
@@ -481,7 +491,7 @@ def from_config(cfg, train=None, val=None):
     specs = unit_specs()
     units = list(cfg["fixed"]) + list(cfg["candidates"])
     need = {t for u in units if u in specs for t in specs[u]["tables"]}
-    T, code = load_tables(cfg, train, val, need)
+    T, code = load_tables(cfg, train, val, need, harmonics=any(u.startswith(("harmonic:", "paper:")) for u in units))
     cat = Catalogue(train, val, T, units, specs, cfg.get("split_columns", ()))
     cat.fixed = cat.expand([u for u in cfg["fixed"]])
     cat.candidates = [u for u in cat.units() if u not in cat.fixed]

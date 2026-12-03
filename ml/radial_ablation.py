@@ -364,7 +364,10 @@ def paper_problems(paper):
     return problems
 
 
-def check_prerequisites(polar):
+def check_prerequisites(polar, sampling=True):
+    """Code and sidecar gates of the polar tables. The sampling check covers the radial_fourier (harmonic) columns
+    only; sampling=False skips it for callers that use no harmonic columns (radii columns have their own hard checks
+    during extraction: radial_variants.legacy_check and the polar_geometry rho self-check)."""
     problems = []
     if polar["train"]["code_sha256"] != polar["val"]["code_sha256"]:
         problems.append("train and validation polar tables were extracted with different feature code")
@@ -374,7 +377,7 @@ def check_prerequisites(polar):
         info = polar[split]["info"]
         if info is None:
             problems.append(f"{split} sidecar .json missing")
-        elif not info["sampling_check"]["passed"]:
+        elif sampling and not info["sampling_check"]["passed"]:
             problems.append(f"{split} sampling check FAILED: {info['sampling_check']['sources']}")
     if problems:
         raise SystemExit("Not starting the ablation:\n  " + "\n  ".join(problems))
