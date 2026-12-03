@@ -1109,5 +1109,87 @@
    "channels": [],
    "fourier": null
   }
+ },
+ "phase": {
+  "note": "docs/fft_ablation_plan.md §12: residual-only accumulated amplitude (Ramp) and amplitude-weighted phase moments M2/M4 (separate table: scripts.features.extract_fourier_phase). Stage PH: P = all22 + R0 (the existing R0 fit) plus the four arms below. Stage PH-full: I = all22 + energy + radial + C0+R0 (the existing original-FFT full context), I + Ramp, and I + Ramp + the lowest-eC and lowest-J phase rows (<= 2 distinct; ties: fewer inputs, then id). ph.R.A.* enter as training-control z of the log amplitude share, M2/M4 directly; ph.R.zero is not a model input in any arm.",
+  "reference": "R0",
+  "configs": [
+   {
+    "id": "R0+Ramp",
+    "blocks": [
+     "Ramp"
+    ],
+    "change": "R0 + six log10 residual amplitude shares (same cells/cutoffs as R0's power shares)",
+    "compare": [
+     {
+      "vs": "R0",
+      "question": "R: does accumulated amplitude help alongside power?"
+     }
+    ]
+   },
+   {
+    "id": "R0+Ramp+M2",
+    "blocks": [
+     "Ramp",
+     "M2"
+    ],
+    "change": "R0 + Ramp + amplitude-weighted M2 = Σ A cos 2φ / Σ A",
+    "compare": [
+     {
+      "vs": "R0+Ramp",
+      "question": "R: does the second phase moment help?"
+     }
+    ]
+   },
+   {
+    "id": "R0+Ramp+M4",
+    "blocks": [
+     "Ramp",
+     "M4"
+    ],
+    "change": "R0 + Ramp + amplitude-weighted M4 = Σ A cos 4φ / Σ A",
+    "compare": [
+     {
+      "vs": "R0+Ramp",
+      "question": "R: does the fourth phase moment help?"
+     }
+    ]
+   },
+   {
+    "id": "R0+Ramp+M2+M4",
+    "blocks": [
+     "Ramp",
+     "M2",
+     "M4"
+    ],
+    "change": "R0 + Ramp + M2 + M4",
+    "compare": [
+     {
+      "vs": "R0+Ramp",
+      "question": "R: do the two moments together help?"
+     },
+     {
+      "vs": "R0+Ramp+M2",
+      "question": "R: does M4 add to M2?"
+     },
+     {
+      "vs": "R0+Ramp+M4",
+      "question": "R: does M2 add to M4?"
+     }
+    ]
+   }
+  ],
+  "phase_rows": [
+   "R0+Ramp+M2",
+   "R0+Ramp+M4",
+   "R0+Ramp+M2+M4"
+  ],
+  "full": {
+   "context": [
+    "energy",
+    "radial"
+   ],
+   "fourier": "C0+R0"
+  }
  }
 }

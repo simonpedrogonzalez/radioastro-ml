@@ -11,6 +11,9 @@ the second-stage MLP), selected on validation as every earlier run. Test is unto
   # §11 (stages D/E): the peak-component tables, then the same command (completed fits are reused)
   python -m scripts.features.extract_fourier_peaks --run runs/dataset-v2-matched-train --output runs/fft-ablations-v1/peaks_train.npz --jobs 8
   python -m scripts.features.extract_fourier_peaks --run runs/dataset-v2-matched-val --output runs/fft-ablations-v1/peaks_val.npz --jobs 8
+  # §12 (stages PH/PH-full): the residual phase tables, then the same command
+  python -m scripts.features.extract_fourier_phase --run runs/dataset-v2-matched-train --output runs/fft-ablations-v1/phase_train.npz --jobs 8
+  python -m scripts.features.extract_fourier_phase --run runs/dataset-v2-matched-val --output runs/fft-ablations-v1/phase_val.npz --jobs 8
   # report only (after a partial or complete run)
   python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --report-only
 
@@ -27,6 +30,10 @@ Stages (config/fft_ablations.json):
   D      §11 first pass (config representation.configs): linear shares Clin/Rlin, and P10 / RI10 / P10+RI10 at the
          same ten distinct peaks (separate table: scripts.features.extract_fourier_peaks -> --peaks-train/--peaks-val);
   E      §11 confirmation on energy+radial + [F] for representation.confirmation.channels (set after reviewing D).
+  PH     §12 (config phase): P = R0 (reused) + residual amplitude shares Ramp, + M2 / M4 / M2+M4 phase moments
+         (separate table: scripts.features.extract_fourier_phase -> --phase-train/--phase-val);
+  PH-full §12 on the original-FFT full context I = energy+radial + [C0+R0]: I + Ramp, then + the lowest-eC and
+         lowest-J phase rows of PH (<= 2 distinct).
 Share columns (S.*, peak.k*, patch.k*) enter as z of the log share against the TRAINING controls (mask 0); all
 other columns directly. Configurations whose complete train and validation input matrices are byte-identical to an
 already fitted one are recorded as aliases and not refitted.
@@ -98,18 +105,37 @@ def load_fft_table(path, root, data, split):
 class Builder:
     """Input matrices of configurations: all22 + context blocks (energy/radial) + Fourier columns."""
 
-    def __init__(self, train, val, fft, image=None, peaks=None):
-        self.train, self.val, self.fft, self.image, self.peaks = train, val, fft, image, peaks
+    def __init__(self, train, val, fft, image=None, peaks=None, phase=None):
+        self.train, self.val, self.fft, self.image, self.peaks, self.phase = train, val, fft, image, peaks, phase
         self.control = np.asarray(train["mask"]) == 0
         self.col = {n: j for j, n in enumerate(fft["train"]["names"])}
         self.pcol = {n: j for j, n in enumerate(peaks["train"]["names"])} if peaks else {}
+        self.phcol = {n: j for j, n in enumerate(phase["train"]["names"])} if phase else {}
         self.mads = {}   # control MAD of each share column used (tiny MAD -> undefined z, reported)
+
+    def control_z(self, n, a, b):
+        """Training-control z of a share column (train values a, val values b)."""
+        ref = a[self.control][:, None]
+        med = np.nanmedian(ref)
+        self.mads[n] = float(1.4826 * np.nanmedian(np.abs(ref - med)))
+        return excess(a[:, None], ref)[:, 0], excess(b[:, None], ref)[:, 0], n + ".z"
 
     def fourier(self, columns):
         """Variant columns (shares -> training-control z), '<share>@lin' = the same share on the linear scale
-        (10**log share, then the same control z; §11.1), and pk.* peak components (§11.2, used directly)."""
+        (10**log share, then the same control z; §11.1), pk.* peak components (§11.2, used directly) and ph.* phase-table
+        columns (§12: amplitude shares -> control z, moments directly)."""
+        from scripts.features import fourier_phase as fph
         names, tr, va = [], [], []
         for n in columns:
+            if n.startswith("ph."):
+                if n not in fph.NAMES[:len(fph.AMP) + len(fph.MOMENTS)]:
+                    raise ValueError(f"{n}: not a §12 model input")
+                j = self.phcol[n]
+                a, b = self.phase["train"]["X"][:, j], self.phase["val"]["X"][:, j]
+                if fph.is_share(n):
+                    a, b, n = self.control_z(n, a, b)
+                names.append("fft." + n); tr.append(a); va.append(b)
+                continue
             if n.startswith("pk."):
                 j = self.pcol[n]
                 names.append("fft." + n); tr.append(self.peaks["train"]["X"][:, j]); va.append(self.peaks["val"]["X"][:, j])
@@ -122,10 +148,7 @@ class Builder:
                     raise ValueError(f"{n}: only share columns have a linear version")
                 a, b, n = 10. ** a, 10. ** b, base + ".lin"
             if fv.is_share(base):
-                ref = a[self.control][:, None]
-                med = np.nanmedian(ref)
-                self.mads[n] = float(1.4826 * np.nanmedian(np.abs(ref - med)))
-                a, b, n = excess(a[:, None], ref)[:, 0], excess(b[:, None], ref)[:, 0], n + ".z"
+                a, b, n = self.control_z(n, a, b)
             names.append("fft." + n); tr.append(a); va.append(b)
         return names, tr, va
 
@@ -153,6 +176,8 @@ def matrix_hash(tr, va):
         h.update(str(x.shape).encode())
     if tr.get("pca_groups"):           # fit-time PCA (ml.profile_pca): same raw columns, different model inputs
         h.update(json.dumps(tr["pca_groups"]).encode())
+    if tr.get("asinh_columns"):        # fit-time asinh (ml.energy_asinh): same raw columns, different model inputs
+        h.update(("asinh" + json.dumps(tr["asinh_columns"])).encode())
     return h.hexdigest()
 
 
@@ -218,6 +243,9 @@ class Runner:
             if tr.get("pca_groups"):
                 from ml import profile_pca
                 seconds = profile_pca.fit_set(tr, va, folder, self.seeds, self.jobs)
+            elif tr.get("asinh_columns"):
+                from ml import energy_asinh
+                seconds = energy_asinh.fit_set(tr, va, folder, self.seeds, self.jobs)
             else:
                 seconds = ife.fit_set(tr, va, folder, self.seeds, self.jobs)
             atomic_write_json(cfg_file, dict(record, key=key, provenance=self.provenance, complete=True, seconds=seconds))
@@ -371,6 +399,124 @@ def representation(recipes, runner, peaks, winners, stages, selection):
             stages["E"].append(cid)
 
 
+def load_phase(a, train, val, fft):
+    """The §12 phase tables, or None if absent. Checks before any fit: same code/version for train and val; the
+    amplitude-ranked cells give exactly R0's power shares (ph.R.diag.P.* = R.base.S.*, atol 1e-9), so support,
+    cutoffs and ranking are R0's; zero spectra agree with R0's missing shares; every value is missing exactly for a
+    zero spectrum; |M2|, |M4| <= 1. Returns the tables plus the check summary."""
+    from scripts.features import fourier_phase as fph
+    if not all(ife._resolve(p).exists() for p in (a.phase_train, a.phase_val)):
+        return None
+    out, checks = {}, {}
+    for split, path, data in (("train", a.phase_train, train), ("val", a.phase_val, val)):
+        t = ife.load_table(path, getattr(a, split), data, split)
+        if t["names"] != list(fph.NAMES):
+            raise ValueError(f"{path}: columns differ from scripts/features/fourier_phase.py NAMES (re-extract)")
+        with np.load(ife._resolve(path), allow_pickle=False) as z:
+            t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
+        if version != fph.FEATURE_VERSION:
+            raise ValueError(f"{path}: feature version {version}, code is {fph.FEATURE_VERSION} (re-extract)")
+        checks[split] = phase_table_checks(t["X"], fft[split], path)
+        out[split] = t
+    if out["train"]["code_sha256"] != out["val"]["code_sha256"]:
+        raise SystemExit("Train and validation phase tables were extracted with different feature code")
+    out["checks"] = checks
+    return out
+
+
+def phase_table_checks(X, fft_split, path="phase table"):
+    from scripts.features import fourier_phase as fph
+    col, vcol = {n: j for j, n in enumerate(fph.NAMES)}, {n: j for j, n in enumerate(fft_split["names"])}
+    zero = X[:, col["ph.R.zero"]] == 1
+    worst = 0.
+    for cut, _, _ in fph.CUTS:
+        mine, ref = X[:, col[f"ph.R.diag.P.{cut}"]], fft_split["X"][:, vcol[f"R.base.S.{cut}"]]
+        if not np.array_equal(np.isnan(mine), np.isnan(ref)):
+            raise ValueError(f"{path}: zero/missing spectra differ from the variant table's R.base.S.{cut}")
+        ok = ~np.isnan(ref)
+        d = float(np.max(np.abs(mine[ok] - ref[ok]))) if ok.any() else 0.
+        if d > 1e-9:
+            raise ValueError(f"{path}: amplitude-ranked power share {cut} differs from R0's by {d:g} (stale table?)")
+        worst = max(worst, d)
+    for n in (*fph.AMP, *fph.MOMENTS):
+        if not np.array_equal(np.isnan(X[:, col[n]]), zero):
+            raise ValueError(f"{path}: {n} missing where the spectrum is not zero, or vice versa")
+    m = X[:, [col[n] for n in fph.MOMENTS]]
+    if np.nanmax(np.abs(m), initial=0) > 1 + 1e-12:
+        raise ValueError(f"{path}: a phase moment lies outside [-1, 1]")
+    return dict(rows=len(X), zero_spectra=int(zero.sum()), max_power_share_diff_vs_R0=worst,
+                nyquist_amp_frac_max=float(np.nanmax(X[:, col["ph.R.diag.nyquist_amp_frac"]], initial=0)))
+
+
+def phase(recipes, runner, tables, image, stages, selection, seeds, val):
+    """§12. Stage PH: P = R0 (reused, never relabelled) and the four arms of config phase.configs. Stage PH-full, once
+    the three phase rows are complete and the energy/radial tables exist: I = energy+radial + [C0+R0] (the existing
+    stage C reference, reused when present), I + Ramp, and I + Ramp + the blocks of the lowest-eC / lowest-J phase
+    row (<= 2 distinct; ties: fewer inputs, then id)."""
+    doc = recipes.get("phase")
+    if not doc:
+        return
+    if tables is None:
+        print("Stage PH skipped: no --phase-train/--phase-val tables (python -m scripts.features.extract_fourier_phase)",
+              flush=True)
+        return
+    from scripts.features import fourier_phase as fph
+    code = tables["train"]["code_sha256"]
+    by_id = {c["id"]: c for c in doc["configs"]}
+
+    def definition(context, base, blocks):
+        d = dict(context=context, columns=base + [n for b in blocks for n in fph.BLOCKS[b]])
+        if blocks:
+            d["phase_code"] = code
+        return d
+    ref = doc["reference"]
+    rcols = recipes["by_id"][ref]["columns"]
+    if ref not in runner.registry and runner.ensure(ref, dict(context=[], columns=rcols),
+                                                    dict(stage="A", channel="R", change=recipes["by_id"][ref]["change"])):
+        stages["PH"].append(ref)
+    for i, c in enumerate(doc["configs"]):
+        if runner.ensure(c["id"], definition([], rcols, c["blocks"]),
+                         dict(stage="PH", channel="R", change=c["change"], blocks=c["blocks"], compare=c["compare"]),
+                         len(doc["configs"]) - i - 1):
+            stages["PH"].append(c["id"])
+    rows = [r for r in doc["phase_rows"] if r in stages["PH"]]
+    if len(rows) < len(doc["phase_rows"]):
+        return
+    means = stage_means(runner.output, runner.registry, rows, seeds, val)
+    choices = []
+    for key in ("eC", "J"):
+        b = best(means, rows, key, runner.registry)
+        selection[f"phase {key}"] = b
+        if b not in choices:
+            choices.append(b)
+    selection["phase_choices"] = choices
+    if image is None:
+        print("Stage PH-full skipped: no --image-train/--image-val tables", flush=True)
+        return
+    full = doc["full"]
+    ctx = "+".join(full["context"])
+    inc = f"{ctx} + [{full['fourier']}]"
+    fcols = recipes["by_id"][full["fourier"]]["columns"]
+    if inc not in runner.registry:
+        if runner.ensure(inc, dict(context=full["context"], columns=fcols),
+                         dict(stage="C", channel="CR", context=ctx, fourier=full["fourier"], reference=True,
+                              adds_to=None, change=f"all22 + {ctx} + Fourier set {full['fourier']}")) is None:
+            return
+        stages["PH-full"].append(inc)
+    ramp = f"{inc} + Ramp"
+    todo = [(ramp, ["Ramp"], [(inc, "Full context: does accumulated residual amplitude help?")])]
+    for c in choices:
+        extra = [b for b in by_id[c]["blocks"] if b != "Ramp"]
+        won = "/".join(k for k in ("eC", "J") if selection[f"phase {k}"] == c)
+        todo.append((f"{inc} + Ramp+{'+'.join(extra)}", by_id[c]["blocks"],
+                     [(ramp, f"Full context: does {' + '.join(extra)} (lowest {won} phase row) add to Ramp?")]))
+    for i, (cid, blocks, cmp) in enumerate(todo):
+        if runner.ensure(cid, definition(full["context"], fcols, blocks),
+                         dict(stage="PH-full", channel="CR", context=ctx, change=f"{inc} + {' + '.join(blocks)}",
+                              blocks=blocks, compare=[dict(vs=v, question=q) for v, q in cmp]), len(todo) - i - 1):
+            stages["PH-full"].append(cid)
+
+
 def run(a):
     recipes = load_recipes(a.config)
     recipes["by_id"] = {c["id"]: c for c in recipes["configs"]}
@@ -395,8 +541,10 @@ def run(a):
                       fit_code=fit_code_hash(),
                       image_tables=None if image is None else [file_sha256(ife._resolve(p)) for p in (a.image_train, a.image_val)])
     peaks = load_peaks(a, train, val, fft)
-    runner = Runner(output, Builder(train, val, fft, image, peaks), seeds, a.jobs, provenance, fit=not a.report_only)
-    stages = {"A": [], "B-int": [], "B-comb": [], "C": [], "D": [], "E": []}
+    phase_tables = load_phase(a, train, val, fft)
+    runner = Runner(output, Builder(train, val, fft, image, peaks, phase_tables), seeds, a.jobs, provenance,
+                    fit=not a.report_only)
+    stages = {"A": [], "B-int": [], "B-comb": [], "C": [], "D": [], "E": [], "PH": [], "PH-full": []}
     winners = []
     for stage in ("A", "B-int"):
         todo = [c for c in recipes["configs"] if c["stage"] == stage]
@@ -461,19 +609,25 @@ def run(a):
                     if got is not None:
                         stages["C"].append(cid)
     representation(recipes, runner, peaks, winners, stages, selection)
+    phase(recipes, runner, phase_tables, image, stages, selection, seeds, val)
     atomic_write_json(output / "control_mads.json", runner.builder.mads)
     atomic_write_json(output / "stages.json", dict(stages=stages, selection=selection, seeds=seeds,
                                                     config=str(a.config), provenance=provenance,
                                                     train=str(a.train), val=str(a.val),
                                                     fft_tables=[str(a.fft_train), str(a.fft_val)],
                                                     image_tables=[str(a.image_train), str(a.image_val)] if image else None,
-                                                    peaks_tables=[str(a.peaks_train), str(a.peaks_val)] if peaks else None))
+                                                    peaks_tables=[str(a.peaks_train), str(a.peaks_val)] if peaks else None,
+                                                    phase_tables=[str(a.phase_train), str(a.phase_val)] if phase_tables else None,
+                                                    phase_checks=phase_tables["checks"] if phase_tables else None))
     from ml import fft_ablation_report
     fft_ablation_report.write(output, recipes, runner.registry, stages, selection, seeds, val,
                               boots=recipes["bootstrap"], margin=recipes["practical_margin"],
                               extraction=[ife._resolve(str(p) + ".json") for p in (a.fft_train, a.fft_val)],
                               backend_check=ife._resolve(a.backend_check) if a.backend_check else None,
-                              radial_check=ife._resolve(a.radial_check) if a.radial_check else None)
+                              radial_check=ife._resolve(a.radial_check) if a.radial_check else None,
+                              phase=dict(checks=phase_tables["checks"], preview=ife._resolve(a.phase_preview),
+                                         extraction=[ife._resolve(str(p) + ".json") for p in (a.phase_train, a.phase_val)])
+                              if phase_tables else None)
     print("FFT ablation report:", output / "report.html", flush=True)
 
 
@@ -488,6 +642,11 @@ def main(argv=None):
     ap.add_argument("--peaks-train", default="runs/fft-ablations-v1/peaks_train.npz",
                     help="scripts.features.extract_fourier_peaks table (§11 stages D/E; skipped if absent)")
     ap.add_argument("--peaks-val", default="runs/fft-ablations-v1/peaks_val.npz")
+    ap.add_argument("--phase-train", default="runs/fft-ablations-v1/phase_train.npz",
+                    help="scripts.features.extract_fourier_phase table (§12 stages PH/PH-full; skipped if absent)")
+    ap.add_argument("--phase-val", default="runs/fft-ablations-v1/phase_val.npz")
+    ap.add_argument("--phase-preview", default="runs/fft-ablations-v1/phase_preview.png",
+                    help="extract_fourier_phase --preview figure, copied into the report if present")
     ap.add_argument("--backend-check", default="runs/fft-ablations-v1/backend_check.json",
                     help="scripts.check_fourier_backends output; must exist and pass before any fitting")
     ap.add_argument("--radial-check", default="runs/fft-ablations-v1/radial_check.json",

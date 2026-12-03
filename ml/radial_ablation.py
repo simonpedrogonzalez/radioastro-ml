@@ -267,6 +267,11 @@ class Builder:
                     groups.append((f"paper.{ch}.m{m}.{kind}", f(ch, m)))
         return out, groups
 
+    def energy(self, e):
+        """The legacy energy block (E0); ml.energy_ablation overrides this for its variants."""
+        n, a, v = ife.block_columns("energy", self.image["train"], self.image["val"], self.control, "R")
+        return [(x, (a[:, i], v[:, i])) for i, x in enumerate(n)]
+
     def build(self, d):
         cols = {}
         parts, groups = [], []
@@ -278,8 +283,7 @@ class Builder:
             got, groups = self.paper(d["paper"])
             parts += got
         if d.get("energy"):
-            n, a, v = ife.block_columns("energy", self.image["train"], self.image["val"], self.control, "R")
-            parts += [(x, (a[:, i], v[:, i])) for i, x in enumerate(n)]
+            parts += self.energy(d["energy"])
         if d.get("fft"):
             n, a, v = self.fft_builder.fourier(d["fft"])
             parts += list(zip(n, zip(a, v)))
