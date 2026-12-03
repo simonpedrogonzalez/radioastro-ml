@@ -410,6 +410,35 @@ def leaderboard(sc, ids, labels, ref, output=None):
             "inputs. Also in leaderboard.csv.</p>" + rep.table(head, rows, 3))
 
 
+def leaderboard_plot(sc, ids, labels, path):
+    """The ablation reports' leaderboard plot (fft_ablation_report.forest): every set's % change vs B in eC RMSE and J
+    (lower is better), 95% source-bootstrap interval, B = vertical line at 0, dotted margin lines, colour = status.
+    Sorted by eC RMSE; labels carry the number of model inputs. Returns False if B is not among the sets."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    if "B" not in ids:
+        return False
+    regs = sc.runner.registry
+    ids = sorted([c for c in ids if c != "B"], key=lambda c: (sc.load(c)["point"]["eC"], regs[c]["n_features"], c))
+    fig, axes = plt.subplots(1, 2, figsize=(12, .28 * len(ids) + 1.4), sharey=True)
+    y = np.arange(len(ids))[::-1]
+    for ax, key, lab in ((axes[0], "eC", "eC RMSE"), (axes[1], "J", "J")):
+        ch = [sc.change(c, "B", key) for c in ids]          # improvement (positive = better) -> change (lower = better)
+        col = ["#0a7a3e" if c["status"] == "better" else "#b3261e" if c["status"] == "worse" else "#5a6a73" for c in ch]
+        ax.hlines(y, [-100 * c["hi"] for c in ch], [-100 * c["lo"] for c in ch], color=col, lw=1.6)
+        ax.scatter([-100 * c["point"] for c in ch], y, color=col, s=18, zorder=3)
+        ax.axvline(0, color="#24323a", lw=.8)
+        for m in (-100 * sc.margin, 100 * sc.margin):
+            ax.axvline(m, color="#999", lw=.7, ls=":")
+        ax.set_xlabel(f"{lab}: % change vs {labels.get('B', 'B')} (lower is better)")
+        ax.grid(axis="x", alpha=.3)
+    axes[0].set_yticks(y, [f"{labels.get(c, c)} ({regs[c]['n_features']})" for c in ids], fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=110); plt.close(fig)
+    return True
+
+
 def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=None, train_eC=None):
     """HTML report + metrics.csv + bins.csv: sections (list of (heading, html)) after the shared tables."""
     output = Path(output)
@@ -421,8 +450,15 @@ def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=Non
     bin_figure(sc, sc.bins(plot_ids, ref) if plot_ids != ids else bins, plot_ids, labels, output / "assets" / "bins.png",
                train_eC)
     write_csv(output, sc, ids, labels, ref, bins)
+    lead_plot = (("<p class='note'>Every set against B (all22 only, the vertical line at 0), sorted by eC RMSE: % "
+                  "change in eC RMSE and J with the 95% source-bootstrap interval (lower is better; green = better "
+                  f"beyond the {100 * sc.margin:g}% margin, red = worse, grey = inconclusive; dotted = margin). "
+                  "Brackets: model inputs.</p><img src='assets/leaderboard_vs_B.png' alt='Change vs B'>")
+                 if leaderboard_plot(sc, ids, labels, output / "assets" / "leaderboard_vs_B.png") else "")
     body = [f"<h1>{html.escape(title)}</h1>", intro, OPTIMISM,
-            "<h2>Leaderboard</h2>", leaderboard(sc, ids, labels, ref, output),
+            "<h2>Leaderboard</h2>", lead_plot,
+            "<details><summary>Leaderboard table (every target, vs the reference and B)</summary>",
+            leaderboard(sc, ids, labels, ref, output), "</details>",
             *(f"<h2>{html.escape(h)}</h2>{x}" for h, x in sections),
             f"<h2>All targets against {html.escape(labels[ref])}</h2>",
             f"<p class='note'>Mean over seeds ({', '.join(map(str, sc.runner.seeds))}); seed range in parentheses. "

@@ -57,40 +57,37 @@ def lowest_eC(source, saved, seeds, exclude):
 
 
 def scatters(sc, best, ref, labels, path):
-    """Two figures in one: per validation row (seed-mean prediction / per-row J):
-    top: predicted vs true eC for the reference and the best set (log axes, y = x line);
-    bottom-left: per-row J of the best set vs the reference (below the line = better); bottom-right: per-row absolute
-    eC error, best vs reference. Colour = true eC. Returns a dict of row counts for the text."""
+    """Three panels, one point per validation row (seed-mean prediction), linear axes: predicted vs true eC for the
+    reference and the best set (y = x line), and per-row absolute eC error, best vs reference (below the line =
+    better). Colour = true eC. Returns a dict of row counts for the text."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.colors import LogNorm
     y = np.asarray(sc.val["eC"], float)
     pred = {c: sc.load(c)["dec"][:, :, 3].mean(0) for c in (ref, best)}
-    J = {c: np.mean([p["J"] for p in sc.load(c)["per"]], 0) for c in (ref, best)}
     err = {c: np.abs(pred[c] - y) for c in (ref, best)}
     pos = y > 0
-    lo = 10 ** np.floor(np.log10(np.quantile(y[pos], .01)))
-    hi = 10 ** np.ceil(np.log10(max(y.max(), max(p.max() for p in pred.values()))))
-    norm = LogNorm(max(lo, y[pos].min()), y.max())
+    lo = min(0., *(p.min() for p in pred.values()))
+    hi = 1.03 * max(y.max(), max(p.max() for p in pred.values()))
+    norm = LogNorm(np.quantile(y[pos], .01), y.max())                    # colour only; the axes are linear
     cy = np.clip(y, norm.vmin, None)
-    fig, ax = plt.subplots(2, 2, figsize=(12, 11))
-    for a, c in zip(ax[0], (ref, best)):
-        p = np.clip(pred[c], lo, None)
-        sca = a.scatter(np.clip(y, lo, None), p, c=cy, norm=norm, cmap="viridis", s=7, alpha=.6, lw=0)
+    fig, ax = plt.subplots(1, 3, figsize=(18, 6))
+    for a, c in zip(ax[:2], (ref, best)):
+        sca = a.scatter(y, pred[c], c=cy, norm=norm, cmap="viridis", s=7, alpha=.6, lw=0)
         a.plot([lo, hi], [lo, hi], color="#24323a", lw=.8)
         rmse = np.sqrt(np.mean((pred[c] - y) ** 2))
-        a.set(xscale="log", yscale="log", xlim=(lo, hi), ylim=(lo, hi), xlabel="true eC",
+        a.set(xlim=(lo, hi), ylim=(lo, hi), xlabel="true eC",
               ylabel="predicted eC (mean over seeds)", title=f"{labels[c]}: eC RMSE {rmse:.4g}")
         a.set_aspect("equal")
-    for a, (d, name) in zip(ax[1], ((J, "per-row J"), (err, "per-row |predicted − true eC|"))):
+    for a, (d, name) in zip(ax[2:], ((err, "per-row |predicted − true eC|"),)):
         x_, y_ = d[ref], d[best]
-        m = np.isfinite(x_) & np.isfinite(y_) & (x_ > 0) & (y_ > 0)
-        l2, h2 = min(x_[m].min(), y_[m].min()), max(x_[m].max(), y_[m].max())
+        m = np.isfinite(x_) & np.isfinite(y_)
+        l2, h2 = min(0., x_[m].min(), y_[m].min()), 1.03 * max(x_[m].max(), y_[m].max())
         a.scatter(x_[m], y_[m], c=cy[m], norm=norm, cmap="viridis", s=7, alpha=.6, lw=0)
         a.plot([l2, h2], [l2, h2], color="#24323a", lw=.8)
         n_b = int(np.sum(y_ < x_))
-        a.set(xscale="log", yscale="log", xlim=(l2, h2), ylim=(l2, h2), xlabel=f"{name}: {labels[ref]}",
+        a.set(xlim=(l2, h2), ylim=(l2, h2), xlabel=f"{name}: {labels[ref]}",
               ylabel=f"{name}: {labels[best]}",
               title=f"{name}\n{labels[best]} lower on {n_b}/{len(y)} rows ({100 * n_b / len(y):.0f}%)")
         a.title.set_fontsize(10)
@@ -98,7 +95,7 @@ def scatters(sc, best, ref, labels, path):
     fig.colorbar(sca, ax=ax.ravel().tolist(), shrink=.6, label="true eC")
     fig.savefig(path, dpi=100, bbox_inches="tight")
     plt.close(fig)
-    return dict(J_better=int(np.sum(J[best] < J[ref])), err_better=int(np.sum(err[best] < err[ref])), n=len(y))
+    return dict(err_better=int(np.sum(err[best] < err[ref])), n=len(y))
 
 
 def run(a):
@@ -143,15 +140,15 @@ def run(a):
     out.mkdir(parents=True, exist_ok=True)
     (out / "assets").mkdir(exist_ok=True)
     n = scatters(sc, best, a.ref, labels, out / "assets" / "scatter.png")
-    scatter_html = (f"<p class='note'>One point per validation row ({n['n']}); predictions and per-row J are means over "
-                    f"the seeds; colour = true eC. Top: predicted vs true eC for each model (on the line = exact). "
-                    f"Bottom: each row's J and absolute eC error, {html.escape(labels[best])} against "
+    scatter_html = (f"<p class='note'>One point per validation row ({n['n']}); predictions are means over the seeds; "
+                    f"colour = true eC; linear axes. Left and middle: predicted vs true eC for each model (on the line = "
+                    f"exact). Right: each row's absolute eC error, {html.escape(labels[best])} against "
                     f"{html.escape(labels[a.ref])}; below the line = {html.escape(labels[best])} is better on that row "
-                    f"(J lower on {n['J_better']}/{n['n']} rows, eC error lower on {n['err_better']}/{n['n']}). Rows "
-                    f"come from {len(set(map(str, sc.val['source_ids'])))} sources, so rows of one source are not independent.</p>"
+                    f"(lower on {n['err_better']}/{n['n']} rows). Rows come from "
+                    f"{len(set(map(str, sc.val['source_ids'])))} sources, so rows of one source are not independent.</p>"
                     "<img src='assets/scatter.png' style='max-width:100%'>")
     fs.report(out, f"{labels[best]} vs {labels[a.ref]}", intro, sc, ids, labels, a.ref,
-              [("Summary", summary), ("Per-row scatter: eC and J", scatter_html)], plot_ids=ids,
+              [("Summary", summary), ("Per-row scatter: eC", scatter_html)], plot_ids=ids,
               train_eC=fs.train_eC(cat))
     print("Comparison report:", out / "report.html", flush=True)
 
