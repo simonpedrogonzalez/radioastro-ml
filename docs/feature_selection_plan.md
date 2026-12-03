@@ -522,3 +522,35 @@ verified, and scoring groups at all invites size effects. It is replaced:
 
 **Leave-one-out's first pass is therefore the 22 base features one by one plus the feature blocks** (16 in the
 reduced config), not 188 single-column removals, plus the cluster removals and baselines.
+
+## 17. Full-run budget: unit mode, 300 trials (2026-12-03)
+
+Chosen granularity for the reduced run: **unit mode** (the 22 base features split, every other block whole). Full
+column flexibility (`split_columns` = every candidate) was costed and rejected for now: at ~180 s per one-seed fit,
+leave-one-out on 188 columns is ~630 fits (~32 h) and Optuna over ~100+ switches needs ~1000+ trials (~50 h), while a
+single column's removal is mostly below seed noise. Unit mode: leave-one-out ~145 fits (~7 h), Optuna 300 trials
+(~15 h), confirmation ~30 fits (~1.5 h), about 24 h in all (fits run sequentially; resubmit to continue).
+
+`config/feature_selection_reduced.json`: `optuna.trials` 120 → 300, `optuna.startup` 10 → 20 (random trials before TPE
+models, sized for ~20–25 switches; the 7 queued starting trials come first). `trials` is not part of the study identity,
+so it can be raised later and the same journal continues. If a block turns out to matter (e.g. always kept by Optuna),
+open it in a second small run with only that block in `split_columns`.
+
+## 18. Best set vs B report (`ml/feature_compare.py`, 2026-12-03)
+
+Same every-target tables, per-eC-bin curves, metrics.csv and bins.csv as the step reports, for two sets only: the best
+set so far and B (all22 only), changes relative to B. No fitting: the fits are read from a finished step folder
+(`--source`, default `<output>/loo`; also `boruta` or `optuna/confirm`, whose seeds 45–47 are used automatically) and
+verified exactly as a resumed run verifies them (definition, input matrices, data, code, seeds); a set that is not
+complete stops the script. The source folder is never written (registry.json untouched). `--best` names the set (e.g.
+`AP+E0+F`); default the lowest mean validation eC RMSE in that folder. Output `<output>/compare-<best>-vs-<ref>/`.
+
+    bin/run ml python -m ml.feature_compare --config config/feature_selection_reduced.json --best AP+E0+F
+
+**Leaderboards and scatter (2026-12-03).** Every feature-selection report (Boruta, leave-one-out, Optuna confirmation,
+compare) now opens with a leaderboard like the ablation reports: every set sorted by eC RMSE with seed range,
+improvement vs the report's reference and vs B (eC, eC < 0.1 / > 1, J), presence / any-corruption F1, rank eC / J; also
+`leaderboard.csv`. The Optuna report adds a trials leaderboard (30 lowest-eC one-seed trials, Pareto and pick marks,
+search units on; every trial in `trials_leaderboard.csv`). `ml.feature_compare` adds per-row scatter plots
+(`assets/scatter.png`): predicted vs true eC for each model, and per-row J and |eC error| of the best set against B,
+with the share of rows where the best set is lower. Existing reports gain these with `--report-only` (no fitting).

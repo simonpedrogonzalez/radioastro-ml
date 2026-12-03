@@ -62,8 +62,8 @@
   },
   "screen_override": {},
   "optuna": {
-    "trials": 120,
-    "startup": 10,
+    "trials": 300,
+    "startup": 20,
     "confirm_top": 3
   },
   "baselines": {

@@ -22,6 +22,7 @@ The verdict names every other target on which a chosen set is worse than FULL (s
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import html
 import json
@@ -35,6 +36,9 @@ from ml import fft_ablation as fa
 from ml import fft_ablation_report as rep
 from ml import image_feature_experiment as ife
 from scripts.preprocessing.schema import atomic_write_json
+
+
+TRIAL_ROWS = 30
 
 
 def study_for(path, n_startup=10, identity=None):
@@ -114,6 +118,15 @@ def pareto_plot(trials, front, confirm, path):
     fig.tight_layout(); fig.savefig(path, dpi=110); plt.close(fig)
 
 
+def trial_inputs(runner, cid):
+    """Model inputs of a trial's set: from this run's registry, else from its saved config.json (report-only runs do
+    not rebuild the trial registry); None if neither has it."""
+    if cid in runner.registry:
+        return runner.registry[cid]["n_features"]
+    f = runner.output / "configs" / cid / "config.json"
+    return json.loads(f.read_text()).get("n_features") if f.exists() else None
+
+
 def run(a):
     cfg = fc.load_config(a.config)
     scr = json.loads(ife._resolve(a.screen).read_text())
@@ -168,7 +181,7 @@ def run(a):
             if t.state.name == "COMPLETE":
                 trials.append(dict(number=t.number, eC=t.values[0], J=t.values[1], cid=t.user_attrs["cid"],
                                    units=t.user_attrs["units"], n_units=len(t.user_attrs["units"]),
-                                   n_inputs=trial_runner.registry.get(t.user_attrs["cid"], {}).get("n_features")))
+                                   n_inputs=trial_inputs(trial_runner, t.user_attrs["cid"])))
     else:
         got = evaluate(base, 0)
         if got:
@@ -232,7 +245,27 @@ def run(a):
              f"{len(search)} search units; fixed {fs.units_list(cat.fixed, cat)}, forced in "
              f"{fs.units_list(scr['forced'], cat)}, dropped by the screen {fs.units_list(scr['dropped'], cat)}. "
              f"Confirmation refits with fresh seeds {', '.join(map(str, conf.seeds))}.</p>")
+    on_front = {t["number"] for t in front}
+    picked = {p["number"]: f"PICK{i + 1}" for i, p in enumerate(chosen)}
+    rank_J = {t["number"]: i + 1 for i, t in enumerate(sorted(trials, key=lambda t: (t["J"], t["number"])))}
+    by_eC = sorted(trials, key=lambda t: (t["eC"], t["J"], t["number"]))
+    with open(conf.output / "trials_leaderboard.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["rank_eC", "rank_J", "trial", "eC", "J", "n_inputs", "pareto", "pick", "search_units_on", "set_id"])
+        for i, t in enumerate(by_eC, 1):
+            w.writerow([i, rank_J[t["number"]], t["number"], t["eC"], t["J"], t["n_inputs"], t["number"] in on_front,
+                        picked.get(t["number"], ""), " ".join(u for u in search if u in t["units"]), t["cid"]])
+    trial_rows = [[str(i), str(rank_J[t["number"]]), f"<b>{t['number']}</b>", fs.fmt(t["eC"]), fs.fmt(t["J"]),
+                   str(t["n_inputs"]), ("Pareto" if t["number"] in on_front else "")
+                   + (f" <b>{picked[t['number']]}</b>" if t["number"] in picked else ""),
+                   fs.units_list([u for u in search if u in t["units"]], cat)]
+                  for i, t in enumerate(by_eC[:TRIAL_ROWS], 1)]
+    trial_lead = (f"<p class='note'>The {min(TRIAL_ROWS, len(trials))} trials with the lowest eC RMSE of {len(trials)} "
+                  f"(one seed, {cfg['trial_seed']}; noisier than the confirmed sets above). Every trial is in "
+                  "trials_leaderboard.csv.</p>" + rep.table(["rank eC", "rank J", "Trial", "eC RMSE", "J", "Inputs",
+                                                             "Front / pick", "Search units on"], trial_rows, 3))
     sections = [("Recommendation (fft_ablation_report.recommend; incumbent FULL)", rec_html),
+                ("Trials leaderboard (one seed)", trial_lead),
                 ("Confirmed sets", rep.table(["Set", "What", "Inputs", "Units beyond the fixed ones"], set_rows, 1)),
                 ("Search", "<img src='assets/pareto.png'>" + rep.table(
                     ["Search unit", f"in the {len(best)} trials closest to the ideal corner", "in all trials"], freq, 1))]
