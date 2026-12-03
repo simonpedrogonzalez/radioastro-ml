@@ -197,6 +197,9 @@ def write(output, docs, registry, stages, selection, defs, seeds, val, polar, an
                          d_eC_vs_B=vb and vb["eC"], d_J_vs_B=vb and vb["J"], d_gt_vs_B=vb and vb["gt"],
                          d_lt_vs_B=vb and vb["lt"]))
     rep.forest(an, ids, "B", assets / "forest_vs_B.png", registry)
+    groups = rep.forest_groups(an, ids, registry, assets,
+                               standalone=lambda c: not registry[c].get("definition", {}).get("energy"),
+                               complete=lambda c: bool(registry[c].get("definition", {}).get("energy")))
     flat = {}
     for c in ids:
         items = list(rep.flat_metrics(an.sc[c]["results"]).items())
@@ -238,7 +241,7 @@ def write(output, docs, registry, stages, selection, defs, seeds, val, polar, an
                       tables={k: paper_table_info(paper[k]) for k in ("train", "val")} if paper else None,
                       figure=bool(paper_fig and paper_fig.exists()))
     scales = {json.dumps(an.sc[c]["results"][0]["scale"]) for c in ids}
-    summary = dict(seeds=seeds, margin=margin, incumbent=inc, selection=selection, recommendation=rec, leaderboard=lead,
+    summary = dict(seeds=seeds, margin=margin, incumbent=inc, selection=selection, recommendation=rec, leaderboard=lead, forest_groups=groups,
                    comparisons=comps, combinations=combo_rows, finalists=finalists, slices=slices, omission=omit,
                    interactions=inter, energy_fft_interaction=fft_inter, energy_fft_reason=fft_reason, followups=follow,
                    all_metrics=flat, target_scales_identical=len(scales) == 1, paper=paper_info)
@@ -316,7 +319,10 @@ def render(s, an, registry, stages, val, polar, src_imgs, has_preview):
     # 2. Leaderboard.
     P.append("<h2>2. Leaderboard (every configuration)</h2><p class='note'>Sorted by eC RMSE. Improvement vs all22 (B): "
              "positive = better, 95% interval in brackets. Inputs = all model inputs (all22 = 22).</p>"
-             "<img src='assets/forest_vs_B.png' alt='Change vs B'>")
+             "<h3>All configurations</h3><img src='assets/forest_vs_B.png' alt='Change vs B'>"
+             "<p class='note'>The same plot split in two, on the same all22 (B) reference: polar feature sets added to "
+             "all22 only, and complete models all22 + energy + radial + FFT (INC, S and their variants; S and INC are "
+             "the references without the new polar features).</p>" + rep.forest_html(s.get("forest_groups", {})))
     rows = [[f"<b>{html.escape(r['id'])}</b>" + (f"<br><small>= {html.escape(r['alias_of'])}</small>" if r["alias_of"] else ""),
              html.escape(r["change"]), html.escape(r["stage"]), r["n_inputs"],
              f"{rep.num(r['eC'])}<br><small>[{rep.num(r['eC_min'])}, {rep.num(r['eC_max'])}]</small>",

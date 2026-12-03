@@ -213,12 +213,12 @@ COMP_HEAD = ["Question", "Comparison", "Δ eC RMSE [95% CI]", "Δ J [95% CI]", "
 
 # ---------------------------------------------------------------- figures
 
-def forest(an, ids, ref, path, registry):
+def forest(an, ids, ref, path, registry, title=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     ids = sorted([c for c in ids if c != ref], key=lambda c: an.point[c]["eC"])
-    fig, axes = plt.subplots(1, 2, figsize=(12, .28 * len(ids) + 1.4), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(12, .28 * len(ids) + 1.4 + (.3 if title else 0)), sharey=True)
     for ax, key, lab in ((axes[0], "eC", "eC RMSE"), (axes[1], "J", "J")):
         ch = [an.change(c, ref, key) for c in ids]
         y = np.arange(len(ids))[::-1]
@@ -231,8 +231,34 @@ def forest(an, ids, ref, path, registry):
         ax.set_xlabel(f"{lab}: % change vs {ref} (lower is better)")
         ax.grid(axis="x", alpha=.3)
     axes[0].set_yticks(np.arange(len(ids))[::-1], [f"{c} ({registry[c]['n_features'] - 22})" for c in ids], fontsize=8)
+    if title:
+        fig.suptitle(title, fontsize=10)
     fig.tight_layout()
     fig.savefig(path, dpi=110); plt.close(fig)
+
+
+FOREST_GROUPS = (
+    ("standalone", "forest_vs_B_standalone.png", "Feature sets by themselves (all22 + the set only)"),
+    ("complete", "forest_vs_B_complete.png", "Combined with the energy and radial image blocks (all22 + energy + radial + set)"))
+
+
+def forest_groups(an, ids, registry, assets, standalone, complete):
+    """The forest plot split into feature sets on all22 alone and sets inside all22 + energy + radial (same B
+    reference, so the two x axes are comparable). Configurations in neither group stay in the full plot only."""
+    out = {}
+    for (key, name, title), keep in zip(FOREST_GROUPS, (standalone, complete)):
+        sel = [c for c in ids if c != "B" and keep(c)]
+        if sel:
+            forest(an, sel, "B", assets / name, registry, title)
+            out[key] = sel
+    return out
+
+
+def forest_html(groups):
+    """Two split leaderboard plots (forest_groups), with the configurations each leaves out named."""
+    return "".join(f"<h3>{html.escape(title)} ({len(groups[key])} configurations)</h3>"
+                   f"<img src='assets/{name}' alt='{html.escape(title)}'>"
+                   for key, name, title in FOREST_GROUPS if key in groups)
 
 
 def source_plot(rows, cand, comp, path):
@@ -355,6 +381,9 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
                          d_eC_vs_B=vb and vb["eC"], d_J_vs_B=vb and vb["J"],
                          d_eC_vs_incumbent=vi and vi["eC"], d_J_vs_incumbent=vi and vi["J"]))
     forest(an, ids, "B", assets / "forest_vs_B.png", registry)
+    groups = forest_groups(an, ids, registry, assets,
+                           standalone=lambda c: not registry[c].get("definition", {}).get("context"),
+                           complete=lambda c: {"energy", "radial"} <= set(registry[c].get("definition", {}).get("context", [])))
 
     # Interactions.
     inter = []
@@ -445,7 +474,7 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
 
     summary = dict(seeds=seeds, bootstrap=boots, margin=margin, incumbent=incumbent, selection=selection,
                    recommendation={k: {x: v for x, v in r.items()} for k, r in rec.items()},
-                   leaderboard=lead, comparisons=all_comps, interactions=inter, leave_one_out=loo, context=ctx, context_vs_original=vs_orig, representation=represent,
+                   leaderboard=lead, forest_groups=groups, comparisons=all_comps, interactions=inter, leave_one_out=loo, context=ctx, context_vs_original=vs_orig, representation=represent,
                    omission=omit, finalists=finalists, all_metrics=flat, slices=slice_rows,
                    target_scales_identical=len(scales) == 1, seconds=seconds, backend_check=backend,
                    radial_check=radial)
@@ -637,7 +666,11 @@ def render(s, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf
              "any extra features (B, all22 only): <b>positive = better</b>, e.g. +10% means 10% lower RMSE/loss; "
              f"95% interval in brackets. eC &gt; 1 = validation rows with true eC &gt; 1 (large errors). "
              f"Last column: change vs {inc}, the current fft block.</p>"
-             "<img src='assets/forest_vs_B.png' alt='Change vs B'>")
+             "<h3>All configurations</h3><img src='assets/forest_vs_B.png' alt='Change vs B'>"
+             "<p class='note'>The same plot split in two, on the same all22 (B) reference: feature sets added to all22 "
+             "only, and feature sets inside the complete model all22 + energy + radial (with the energy+radial row "
+             "itself as the no-Fourier reference). Sets with energy or radial alone appear only in the full plot.</p>"
+             + forest_html(s.get("forest_groups", {})))
     rows = []
     for r in s["leaderboard"]:
         rows.append([f"<b>{html.escape(r['id'])}</b>" + (f"<br><small>= {html.escape(r['alias_of'])}</small>" if r["alias_of"] else ""),
