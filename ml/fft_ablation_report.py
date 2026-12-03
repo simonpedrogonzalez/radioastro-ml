@@ -293,12 +293,12 @@ def flat_metrics(results):
 # ---------------------------------------------------------------- report
 
 def write(output, recipes, registry, stages, selection, seeds, val, boots, margin, extraction=(), backend_check=None,
-          radial_check=None):
+          radial_check=None, phase=None):
     output = Path(output)
     assets = output / "assets"
     assets.mkdir(exist_ok=True)
     by_id = recipes["by_id"]
-    ids = [c for st in ("A", "B-int", "B-comb", "C", "D", "E") for c in stages.get(st, [])]
+    ids = [c for st in ("A", "B-int", "B-comb", "C", "D", "E", "PH", "PH-full") for c in stages.get(st, [])]
     if "B" not in ids:
         (output / "report.html").write_text("<p>No configuration complete yet (B missing).</p>")
         return
@@ -384,6 +384,10 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
     # §11 representation (stages D, E): comparisons stored with each configuration.
     represent = [x for st in ("D", "E") for c in stages.get(st, []) for cmp in registry[c].get("compare", [])
                  if (x := an.compare(c, cmp["vs"], cmp["question"]))]
+    # §12 phase (stages PH, PH-full).
+    phase_comps = {st: [x for c in stages.get(st, []) for cmp in registry[c].get("compare", [])
+                        if (x := an.compare(c, cmp["vs"], cmp["question"]))] for st in ("PH", "PH-full")}
+    phase_info = phase_section(phase, phase_comps, assets) if (phase or any(phase_comps.values())) else None
 
     # Stage C.
     ctx, vs_orig = [], []
@@ -446,11 +450,13 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
     summary = dict(seeds=seeds, bootstrap=boots, margin=margin, incumbent=incumbent, selection=selection,
                    recommendation={k: {x: v for x, v in r.items()} for k, r in rec.items()},
                    leaderboard=lead, comparisons=all_comps, interactions=inter, leave_one_out=loo, context=ctx, context_vs_original=vs_orig, representation=represent,
+                   phase=phase_info,
                    omission=omit, finalists=finalists, all_metrics=flat, slices=slice_rows,
                    target_scales_identical=len(scales) == 1, seconds=seconds, backend_check=backend,
                    radial_check=radial)
     (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
-    write_csv(output, lead, all_comps + loo + ctx + vs_orig + represent, flat)
+    write_csv(output, lead, all_comps + loo + ctx + vs_orig + represent
+              + [c for v in phase_comps.values() for c in v], flat)
     page = render(summary, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf)
     (output / "report.html").write_text(page)
 
@@ -713,6 +719,8 @@ def render(s, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf
                                " once <code>representation.confirmation.channels</code> is set in the config")
                  + ".</p>")
         P.append(table(COMP_HEAD, comparison_rows(s["representation"]), left=2))
+    if s.get("phase"):
+        P.append(render_phase(s["phase"], s["selection"]))
     # 6. Finalists
     P.append("<h2>6. Finalists in detail</h2><h3>eC slices (regressions flagged)</h3>")
     P.append(table(["Comparison", "Δ eC RMSE", "Δ J", "Δ eC RMSE, eC &lt; 0.1", "Δ eC RMSE, eC &gt; 1", "Flag"],
@@ -791,4 +799,94 @@ def render(s, recipes, registry, stages, val, an, ext, mads, src_imgs, by_id, nf
                  f".<br>Other missing values: {html.escape(miss)}</p>"
                  + table(["Diagnostic", "min", "5%", "median", "95%", "max"], rows) + "</details>")
     P.append(f"<p class='note'>Fit time per configuration (s): {html.escape(json.dumps(s['seconds']))}</p>")
+    return "".join(P)
+
+
+# ---------------------------------------------------------------- §12 phase moments
+
+def comparison_plot(comps, path, title):
+    """Matched eC / J relative changes (candidate vs its own comparator) with 95% source-bootstrap intervals."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(1, 2, figsize=(12, .38 * len(comps) + 1.5), sharey=True)
+    y = np.arange(len(comps))[::-1]
+    for ax, key in zip(axes, ("eC", "J")):
+        ch = [c[key] for c in comps]
+        col = ["#0a7a3e" if c["status"] == "better" else "#b3261e" if c["status"] == "worse" else "#5a6a73" for c in ch]
+        ax.hlines(y, [100 * c["lo"] for c in ch], [100 * c["hi"] for c in ch], color=col, lw=1.6)
+        ax.scatter([100 * c["point"] for c in ch], y, color=col, s=18, zorder=3)
+        ax.axvline(0, color="#24323a", lw=.8)
+        ax.set_xlabel(f"{'eC RMSE' if key == 'eC' else 'J'}: % change vs comparator (lower is better)")
+        ax.grid(axis="x", alpha=.3)
+    axes[0].set_yticks(y, [f"{c['candidate']}\nvs {c['comparator']}" for c in comps], fontsize=7)
+    fig.suptitle(title, fontsize=10)
+    fig.tight_layout()
+    fig.savefig(path, dpi=110); plt.close(fig)
+
+
+def phase_section(phase, comps, assets):
+    """Data for report §5c: checks, ideal table, preview figure, comparison plots."""
+    import shutil
+    from scripts.features.extract_fourier_phase import ideal_rows
+    out = dict(ideal=[dict(label=l, M2=a, M4=b) for l, a, b in ideal_rows()], comparisons=comps, plots={},
+               checks=(phase or {}).get("checks"), preview=None,
+               extraction=[json.loads(Path(p).read_text()) for p in (phase or {}).get("extraction", []) if Path(p).exists()])
+    prev = (phase or {}).get("preview")
+    if prev and Path(prev).exists():
+        shutil.copy(prev, assets / "phase_preview.png")
+        out["preview"] = "assets/phase_preview.png"
+    for st, title in (("PH", "R0 + amplitude/phase arms, matched comparisons"),
+                      ("PH-full", "Full context energy+radial + [C0+R0], matched comparisons")):
+        if comps.get(st):
+            name = f"phase_{st.lower().replace('-', '_')}.png"
+            comparison_plot(comps[st], assets / name, title)
+            out["plots"][st] = f"assets/{name}"
+    return out
+
+
+def render_phase(ph, selection):
+    P = ["<h2>5c. Residual amplitude and phase moments (plan §12)</h2><p class='note'>R only, catalogue-centred FFT "
+         "(Ω-mean removed, no taper, no PSF correction), R0's support (independent non-DC cells). "
+         "<b>Ramp</b>: six log10 amplitude shares Σ<sub>top-k</sub>|F| / Σ|F| with R0's cutoffs (1, 3, 10, 30 cells, "
+         "top 0.1% and 1%), turned into training-control z like R0's power shares; ranked cells, not peaks. "
+         "<b>M2, M4</b>: Σ A cos(mφ) / Σ A over all supported cells, signed in [−1, 1], used directly. P = all22 + R0 "
+         "is the matched reference; every arm keeps R0's power and geometry. M2/M4 are <b>not</b> monotonic "
+         "corruption scores or antenna identifiers: they discard where the cells are, are invariant to an overall "
+         "sign, and source structure, centring, gridding and CLEAN change the ideal signatures.</p>"]
+    P.append("<h3>Ideal residual phases</h3>" + table(
+        ["Phase set", "M2", "M4"], [[html.escape(r["label"]), f"{r['M2']:+.3f}", f"{r['M4']:+.3f}"] for r in ph["ideal"]])
+        + "<p class='note'>The last row is the analytic centred point source with a constant antenna phase error δ = 30° "
+          "after subtracting the true sky, ΔV = S(e<sup>±iδ</sup> − 1) (phase ±(90° + δ/2)); "
+          "the 0°/90° mixture has the same M2 (and even/odd energy) as ±135° but the opposite M4. "
+          "A fixed training observation with a phase-only antenna error and the dirty-error vs CLEAN-residual "
+          "comparison (§10.2 construction) is <b>pending</b>: the §10 explainer and its paired measurement sets "
+          "are not built.</p>")
+    if ph.get("preview"):
+        P.append(f"<h3>Amplitude-weighted phase distributions (display only)</h3><img src='{ph['preview']}' "
+                 "alt='phase preview'><p class='note'>Histogram bins are for display only; no figure of training cases "
+                 "establishes a gain.</p>")
+    else:
+        P.append("<p class='note'>Phase preview pending (python -m scripts.features.extract_fourier_phase --preview ...).</p>")
+    if ph.get("checks"):
+        rows = [[k, str(c["rows"]), str(c["zero_spectra"]), num(c["max_power_share_diff_vs_R0"]),
+                 num(c["nyquist_amp_frac_max"])] for k, c in ph["checks"].items()]
+        P.append("<h3>Table checks (before fitting)</h3>" + table(
+            ["Split", "Rows", "Zero spectra", "max |amplitude-ranked power share − R0 share| (log10)",
+             "max Nyquist amplitude fraction"], rows))
+    pc = selection.get("phase_choices")
+    if pc:
+        P.append(f"<p>Phase rows carried to the full context: lowest eC <b>{html.escape(selection['phase eC'])}</b>, "
+                 f"lowest J <b>{html.escape(selection['phase J'])}</b> (ties: fewer inputs, then id). These are "
+                 "confirmations, run whatever the individual verdicts.</p>")
+    for st, lab in (("PH", "Matched tests on P = all22 + R0"),
+                    ("PH-full", "Confirmation on I = all22 + energy + radial + C0 + R0")):
+        comps = ph["comparisons"].get(st) or []
+        if comps:
+            P.append(f"<h3>{lab}</h3>" + table(COMP_HEAD, comparison_rows(comps), left=2))
+            if st in ph["plots"]:
+                P.append(f"<img src='{ph['plots'][st]}' alt='{html.escape(lab)}'>")
+        elif st == "PH-full":
+            P.append("<p class='note'>Full-context confirmation pending (needs the three phase rows and the "
+                     "energy/radial tables).</p>")
     return "".join(P)

@@ -1,0 +1,47 @@
+{
+ "plan": "docs/energy_ablation_plan.md",
+ "version": 1,
+ "seeds": [42, 43, 44],
+ "bootstrap": 1000,
+ "practical_margin": 0.01,
+ "note": "Every configuration is all22 + its energy recipe. 'set' entries override the E0 recipe; each edit changes E0 alone. Removing an energy column does not remove related information already in all22.",
+ "defaults": {"drop": [], "min": false, "r_norm": "s", "asinh": false, "tail": false, "mean": false},
+ "reference": "E0",
+ "configs": [
+  {"id": "B", "energy": false, "kind": "reference", "change": "all22 only (no energy columns)"},
+  {"id": "G", "set": {"drop": ["C", "R", "M"]}, "kind": "reference", "change": "log10(s) only"},
+  {"id": "E0", "set": {}, "kind": "reference", "change": "current 16 energy columns"},
+  {"id": "E-noC", "set": {"drop": ["C"]}, "edit": true, "kind": "removal", "change": "E0 without its five C/s statistics"},
+  {"id": "E-noR", "set": {"drop": ["R"]}, "edit": true, "kind": "removal", "change": "E0 without its five R/s statistics"},
+  {"id": "E-noM", "set": {"drop": ["M"]}, "edit": true, "kind": "removal", "change": "E0 without its five model-flux sums / s"},
+  {"id": "E-min", "set": {"min": true}, "edit": true, "kind": "removal", "change": "only log10(s), C RMS and R RMS"},
+  {"id": "E-noise", "set": {"r_norm": "noise"}, "edit": true, "kind": "representation", "change": "the five R statistics of R / nominal RMS instead of R / s"},
+  {"id": "E-asinh", "set": {"asinh": true}, "edit": true, "kind": "representation", "change": "asinh(x / a) of the 15 non-log energy values (train-only, fold-local scales)"},
+  {"id": "E-tail", "set": {"tail": true}, "edit": true, "kind": "new statistic", "change": "E0 + residual top-1% energy fraction + availability flag"},
+  {"id": "E-mean", "set": {"mean": true}, "edit": true, "kind": "new statistic", "change": "E0 + signed mean(R) / s"}
+ ],
+ "conflicts": [["E-min", "E-noC"], ["E-min", "E-noR"], ["E-min", "E-noM"], ["E-noR", "E-noise"], ["E-noR", "E-tail"]],
+ "fallback_pair": ["E-noise", "E-tail"],
+ "comparisons": [
+  {"candidate": "G", "vs": "B", "question": "Does the intensity scale alone help?"},
+  {"candidate": "E0", "vs": "B", "question": "Reference energy benefit over all22"},
+  {"candidate": "E0", "vs": "G", "question": "Energy benefit beyond log10(s)"},
+  {"candidate": "E-noC", "vs": "E0", "question": "Removing C statistics (no change = they add nothing beyond the other inputs)"},
+  {"candidate": "E-noR", "vs": "E0", "question": "Removing R statistics (worse = they add value)"},
+  {"candidate": "E-noM", "vs": "E0", "question": "Removing normalized model-flux sums (worse = the normalization helps)"},
+  {"candidate": "E-min", "vs": "E0", "question": "Are two amplitude measurements sufficient? (no change = yes)"},
+  {"candidate": "E-min", "vs": "G", "question": "C and R RMS beyond log10(s)"},
+  {"candidate": "E-noise", "vs": "E0", "question": "Is the peak-dependent denominator obscuring residual amplitude?"},
+  {"candidate": "E-asinh", "vs": "E0", "question": "Is the dynamic range harder to learn than necessary?"},
+  {"candidate": "E-tail", "vs": "E0", "question": "Does energy concentration add beyond amplitude and peaks?"},
+  {"candidate": "E-mean", "vs": "E0", "question": "Does a positive pedestal or negative bowl add information?"}
+ ],
+ "full_model": {
+  "id": "K",
+  "radii_config": "config/radii_ablations.json",
+  "radii": "AP",
+  "fft_config": "config/radial_fourier_ablations.json",
+  "change": "AP (all22 + log10 s + C/R radial + PSF radial) + F (Cpeak + Cpatch + Rscore+H, the frozen FFT incumbent); K + E0 = the existing AP + E + F",
+  "max_finalists": 2
+ }
+}

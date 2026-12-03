@@ -402,3 +402,82 @@ bin/submit ml-cpu python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --
 # after reviewing §5b: set representation.confirmation.channels (e.g. ["C"]) and rerun the same command -> stage E (<= 4)
 ```
 
+## 12. Accumulated amplitude and phase: a small residual-only follow-up
+
+**Status: implemented 2026-12-02 (§12.4), not yet run on CHPC.** Test whether the distribution of residual Fourier phases adds information beyond amplitude concentration, power and the existing parity features. Start with R only. These are moments of the **complex coefficient's phase**, not the cell's position angle or the image-space radial harmonics. No frequency bands, peak selection, phase thresholds or neighbour-distance sweep are needed.
+
+### 12.1 Exact features and their meaning
+
+Reuse §11's catalogue-centred FFT: subtract the Ω mean, zero outside Ω, no taper or PSF correction. Keep the original R0 support: independent non-DC cells, with the existing canonical representative and NumPy Nyquist convention. Record the reference point and convention; Nyquist phases remain convention-dependent. Let `F_j = A_j exp(i φ_j)`, with `A_j = |F_j|`.
+
+- **Amplitude concentration (`Ramp`):** six shares `a_k = sum_top-k A / sum_support A`, using R0's existing cutoffs 1, 3, 10, 30, top 0.1% and top 1% of cells, including its rounding/clipping rules. Amplitude and power have the same rank order. Apply the existing log10-share/training-control transform, so the summed quantity is the change. These are ranked cells, not distinct peaks.
+- **Phase moments (`M2`, `M4`):** over **all** supported cells, compute `M_m = sum(A_j cos(m φ_j)) / sum(A_j)` for `m=2,4`. Use signed values in [-1,1] with normal model preprocessing, without logging or taking their absolute values. Amplitude weighting reduces each weak cell's contribution; it is not a calibrated reliability weight.
+- **Numerics:** rescale F by its maximum supported magnitude before sums. Zero coefficients have zero weight and need no phase; never divide by an individual coefficient, PSF value or phase resultant. A zero spectrum gives missing shares/moments and a recorded availability flag; nonfinite input is an extraction error. If availability is used as a model input, include the same flag in every matched arm.
+
+For a centred point source of flux S, a constant antenna phase error δ leaves `ΔV = S(exp(±iδ)−1)` after subtracting the true sky. Small errors therefore produce almost imaginary residuals; large errors need not. The physical motivation is described in [ALMA Memo 620, §§1.2–1.3 and 3.3](https://library.nrao.edu/public/memos/alma/main/memo620.pdf). The two descriptors below are our proposed adaptation, not a published recipe from that memo.
+
+| Ideal residual phases | M2 | M4 | Interpretation |
+|---|---:|---:|---|
+| 0° or 180° | +1 | +1 | Real coefficients, as for an amplitude-only error in this example |
+| Near ±90° | ≈−1 | ≈+1 | Small phase-error limit |
+| ±135° | 0 | −1 | A 90° antenna error after true-model subtraction |
+| Uniform phase distribution | ≈0 | ≈0 | No preferred phase direction |
+
+M2 describes preference for real versus imaginary directions; M4 distinguishes distributions with the same M2. **Neither is a monotonic corruption score or an antenna identifier.** Both discard coefficient locations and are invariant to an overall sign reversal. Source structure, centring, gridding and CLEAN can change the ideal signatures. For a Hermitian full spectrum with matching origin/support, power-weighted M2 reduces to an even/odd energy ratio; the existing parity block already measures related information. Amplitude weighting avoids that exact identity, and M4 can distinguish equal-power/equal-parity examples, but useful additional information still needs validation.
+
+### 12.2 Matched tests, then confirmation with the other features
+
+Keep the original train/val split, all22 (including parity), xgb_mlp, seeds 42–44, training-only preprocessing, targets and J definition. Fit on train and evaluate/select on val. Let `P = all22 + R0`; retain its power and geometry features in every row.
+
+| Configuration | Comparison and decision |
+|---|---|
+| P | Reference |
+| P + Ramp | Versus P: does accumulated amplitude help alongside power? |
+| P + Ramp + M2 | Versus P + Ramp: does the second phase moment help? |
+| P + Ramp + M4 | Versus P + Ramp: does the fourth phase moment help? |
+| P + Ramp + M2 + M4 | Versus the amplitude control and each single moment: do they complement each other? |
+
+Then freeze `I = all22 + energy + legacy C/R radial + C0 + R0`, the original-FFT full context, recording its expanded feature list. Fit/reuse I and I+Ramp. Add to I+Ramp the lowest-eC and lowest-J phase blocks from the three phase rows above (at most two distinct choices; ties use fewer features, then recipe ID). Run these confirmations even if the individual gains are inconclusive, since the other feature blocks can change their usefulness. Compare each phase addition with I+Ramp, and I+Ramp with I. Keep both numerical winners and apply §4's practical-improvement, uncertainty and tradeoff rules before recommending a change.
+
+**Ceiling: five initial configurations plus four full-context configurations = nine configurations / 27 MLP seed fits**, plus the existing XGB/OOF work; exact-provenance reuse reduces this. This is an incremental budget, not a rerun of the earlier campaign. C moments, bands, neighbour coherence and additional orders are outside this first test.
+
+### 12.3 Implementation checks and report
+
+Extract the new summaries once into a separately versioned table, reusing the existing FFT/rephasing functions without changing old feature definitions or invalidating their tables. Extend the existing FFT runner/report with explicit recipes, table/source hashes and resumable fits. A common availability policy and exact feature lists must accompany every comparison.
+
+Before fitting, check the ideal rows above; identical amplitude/power ranking; positive-scale and sign-reversal invariance; zero/tiny-input handling; fixed-centre phase sensitivity and the recorded fractional-centre/Nyquist convention. Include a Hermitian equal-power example with identical even/odd energies but different M4: phases ±135° versus an equal mixture of real and imaginary directions. These checks establish the definition, not predictive gains.
+
+Use the same report style (§§5,10): **eC and J first, all 11 targets and J components**, feature counts, exact matched comparators, seed variation, source-bootstrap intervals and the existing slices. Add a short visual explanation with (1) a phase-circle diagram and the ideal table, (2) amplitude-weighted phase distributions with M2/M4 annotated, and (3) matched eC/J improvement plots. Histogram bins are for display only. Reuse the §10 training observation for a fixed phase-only antenna example, preferably an existing case; otherwise δ=30°, unit amplitude, with the matched control. Show the predicted dirty-error response separately from the actual CLEAN residual, using §10.2's reference construction. If the required data are unavailable, label that diagnostic pending. No training-case figure establishes a performance gain.
+
+### 12.4 Implementation (2026-12-02)
+
+| File | Role |
+|---|---|
+| `scripts/features/fourier_phase.py` | R only, §11's catalogue-centred FFT (`fourier_peaks.rephased_fft`), R0 support (independent non-DC cells). `ph.R.A.{k1,k3,k10,k30,p0.1,p1}` = log10 amplitude shares with R0's rounding; `ph.R.M2`, `ph.R.M4` = Σ A cos(mφ) / Σ A over all supported cells; `ph.R.zero` (diagnostic, never a model input); `ph.R.diag.P.*` = log10 **power** share of the same amplitude-ranked cells; `ph.R.diag.nyquist_amp_frac`. Max-magnitude rescaling before every sum; zero coefficients get zero weight; non-finite input raises. |
+| `scripts/features/extract_fourier_phase.py` | Separate table per split (`phase_<split>.npz`, own `FEATURE_VERSION`), so the variant/peak tables and their fits stay valid. `--preview`: display-only figure (ideal phase sets, the analytic δ = 30° example, amplitude-weighted phase histograms of the lowest/highest M2/M4 training cases). |
+| `config/fft_ablations.json` → `phase` | Stage PH: `R0+Ramp`, `R0+Ramp+M2`, `R0+Ramp+M4`, `R0+Ramp+M2+M4` with the §12.2 comparisons; P = the existing `R0` fit. `full`: context energy+radial, Fourier set C0+R0. |
+| `ml/fft_ablation.py` | `Builder`: `ph.R.A.*` → training-control z (the share transform, now `control_z`; existing columns give identical values), moments used directly, anything else under `ph.` refused. `load_phase` / `phase_table_checks` run before any fit. `phase()`: stage PH, then stage PH-full: I = `energy+radial + [C0+R0]` (the existing stage C reference, reused; fitted with the identical definition if stage C has not run), `I + Ramp`, and `I + Ramp+<blocks>` for the lowest-eC and lowest-J phase rows (≤ 2 distinct; ties: fewer inputs, then id). Definitions that use `ph.*` carry the phase-table code hash. |
+| `ml/fft_ablation_report.py` | §5c: definitions and caveats, ideal table (computed by the same code), preview, table checks, the PH and PH-full comparison tables and matched eC/J improvement plots. |
+
+Checks:
+- **Gate at load (fitting stops on failure):** `ph.R.diag.P.*` equals `R.base.S.*` of the variant table (atol 1e-9; so support, cutoffs and ranking are R0's). Missing values coincide with zero spectra, and with R0's missing shares. |M2|, |M4| ≤ 1. Train and val use the same code and version.
+- **Unit tests (`tests/test_fourier_phase.py`, 13):**
+  - the ideal rows of §12.1;
+  - the analytic δ = 30° example (M2 = −0.866, M4 = +0.5);
+  - the Hermitian equal-power example: ±135° sinusoids vs a 0°/90° mixture give identical Ramp, M2 = 0 for both, and M4 = −1 vs +1;
+  - invariance to positive scale (including 1e-300), to sign reversal, and to a periodic translation whose centre follows;
+  - with the centre fixed, the same translation changes M2/M4 but not Ramp;
+  - a fractional centre leaves Ramp unchanged, and the Nyquist fraction is recorded;
+  - a zero spectrum gives the zero flag and missing values; non-finite input raises;
+  - amplitude ranking reproduces R0's power shares;
+  - the Builder columns, the table gate, and the stage logic (R0 reused and not relabelled, a split eC/J choice, ceiling 9, a resume fits nothing).
+- **Not done:** the fixed phase-only antenna training example and the dirty-error vs CLEAN-residual figure need §10.2's paired MS. They are labelled pending in the report; only the analytic δ = 30° row is shown.
+
+Commands (CHPC; the existing fits are reused, so only the ≤ 8 new configurations fit):
+
+```
+bin/submit ml-cpu python -m scripts.features.extract_fourier_phase --run runs/dataset-v2-matched-train --output runs/fft-ablations-v1/phase_train.npz --jobs 8
+bin/submit ml-cpu python -m scripts.features.extract_fourier_phase --run runs/dataset-v2-matched-val --output runs/fft-ablations-v1/phase_val.npz --jobs 8
+bin/submit ml-cpu python -m scripts.features.extract_fourier_phase --run runs/dataset-v2-matched-train --preview runs/fft-ablations-v1/phase_preview.png
+bin/submit ml-cpu python -m ml.fft_ablation --output ml/runs/fft-ablations-v1 --jobs 8     # stages PH (4) + PH-full (<= 4, I reused)
+```
