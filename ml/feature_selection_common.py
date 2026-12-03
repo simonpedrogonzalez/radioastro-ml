@@ -362,6 +362,54 @@ OPTIMISM = ("<p class='note'><b>Selection optimism.</b> Every choice here is mad
             "a real gain needs the untouched test set, which these scripts never load.</p>")
 
 
+LEAD_KEYS = ("eC", "J", "lt", "gt", "eD", "f1_mean", "f1_any")
+
+
+def leaderboard(sc, ids, labels, ref, output=None):
+    """Leaderboard like the ablation reports: every set sorted by eC RMSE (mean over seeds, seed range), improvement vs
+    the reference and vs B (all22), ranks by eC and J. Writes leaderboard.csv to `output` if given. Returns HTML."""
+    regs = sc.runner.registry
+    pt = {c: sc.load(c)["point"] for c in ids}
+    order = sorted(ids, key=lambda c: (pt[c]["eC"], regs[c]["n_features"], c))
+    rank = {k: {c: i + 1 for i, c in enumerate(sorted(ids, key=lambda c: (pt[c][k], regs[c]["n_features"], c)))}
+            for k in ("eC", "J")}
+    refs = [r for r in dict.fromkeys([ref, "B"]) if r in ids]
+    rows, csv_rows = [], []
+    for c in order:
+        seeds = sc.load(c)["seeds"]
+        ch = {(r, k): (sc.change(c, r, k) if c != r else None) for r in refs for k in LEAD_KEYS}
+        what = regs[c].get("change", "")
+        alias = regs[c].get("alias_of")
+        rows.append([f"<b>{html.escape(labels.get(c, c))}</b>" + (f"<br><small>= {html.escape(alias)}</small>" if alias else ""),
+                     html.escape(what), str(regs[c]["n_features"]),
+                     f"{fmt(pt[c]['eC'])}<br><small>[{fmt(min(seeds['eC']))}, {fmt(max(seeds['eC']))}]</small>",
+                     *(cell(ch[(r, "eC")]) for r in refs),
+                     f"{fmt(pt[c]['lt'])} / {fmt(pt[c]['gt'])}",
+                     *(f"{cell(ch[(r, 'lt')])}<br>{cell(ch[(r, 'gt')])}" if ch[(r, 'lt')] else "—" for r in refs),
+                     f"{fmt(pt[c]['J'])}<br><small>[{fmt(min(seeds['J']))}, {fmt(max(seeds['J']))}]</small>",
+                     *(cell(ch[(r, "J")]) for r in refs),
+                     f"{fmt(pt[c]['f1_mean'])} / {fmt(pt[c]['f1_any'])}",
+                     f"{rank['eC'][c]} / {rank['J'][c]}"])
+        for r in refs:
+            csv_rows.append([c, labels.get(c, c), what, alias or "", regs[c]["n_features"], rank["eC"][c], rank["J"][c], r]
+                            + [x for k in LEAD_KEYS for x in (pt[c][k], *((ch[(r, k)]["point"], ch[(r, k)]["lo"],
+                               ch[(r, k)]["hi"], ch[(r, k)]["status"]) if ch[(r, k)] else ("", "", "", "")))])
+    if output is not None:
+        with open(Path(output) / "leaderboard.csv", "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["set", "label", "what", "alias_of", "n_inputs", "rank_eC", "rank_J", "reference"]
+                       + [f"{k}_{x}" for k in LEAD_KEYS for x in ("value", "improvement", "lo", "hi", "status")])
+            w.writerows(csv_rows)
+    rl = [html.escape(labels.get(r, r)) for r in refs]
+    head = (["Set", "What", "Inputs", "eC RMSE<br><small>[seed range]</small>"]
+            + [f"Improvement vs {r}, eC" for r in rl] + ["eC RMSE, eC &lt; 0.1 / &gt; 1"]
+            + [f"Improvement vs {r}, eC &lt; 0.1 / &gt; 1" for r in rl] + ["J<br><small>[seed range]</small>"]
+            + [f"Improvement vs {r}, J" for r in rl] + ["presence F1 (mean of 3) / any-corruption F1", "rank eC / J"])
+    return ("<p class='note'>Every set, sorted by validation eC RMSE (mean over seeds; seed range in brackets). "
+            "Improvement: positive = better, 95% source-bootstrap interval, status at the margin. Inputs = all model "
+            "inputs. Also in leaderboard.csv.</p>" + rep.table(head, rows, 3))
+
+
 def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=None, train_eC=None):
     """HTML report + metrics.csv + bins.csv: sections (list of (heading, html)) after the shared tables."""
     output = Path(output)
@@ -374,6 +422,7 @@ def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=Non
                train_eC)
     write_csv(output, sc, ids, labels, ref, bins)
     body = [f"<h1>{html.escape(title)}</h1>", intro, OPTIMISM,
+            "<h2>Leaderboard</h2>", leaderboard(sc, ids, labels, ref, output),
             *(f"<h2>{html.escape(h)}</h2>{x}" for h, x in sections),
             f"<h2>All targets against {html.escape(labels[ref])}</h2>",
             f"<p class='note'>Mean over seeds ({', '.join(map(str, sc.runner.seeds))}); seed range in parentheses. "
@@ -390,7 +439,7 @@ def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=Non
             bin_table(bins, ids, labels, ref),
             "<details><summary>Every per-output metric (task_metrics and raw_losses, mean over seeds)</summary>",
             flat_table(sc, ids, labels), "</details>",
-            "<p class='note'>Files: metrics.csv (every bootstrapped metric and change), bins.csv (per-bin values and "
+            "<p class='note'>Files: leaderboard.csv, metrics.csv (every bootstrapped metric and change), bins.csv (per-bin values and "
             "differences), registry.json (definitions and input counts).</p>"]
     (output / "report.html").write_text(f"<!doctype html><meta charset='utf-8'><title>{html.escape(title)}</title>"
                                         f"{STYLE}{rep.CSS}" + "\n".join(body))
