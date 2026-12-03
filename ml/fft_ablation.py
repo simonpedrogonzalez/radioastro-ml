@@ -311,37 +311,50 @@ def check_prerequisites(a, feature_code):
         raise SystemExit("Not starting the ablation:\n  " + "\n  ".join(problems))
 
 
+def peaks_table(path, root, data, split):
+    """One split's §11.2 peak-component table joined to data's rows, with its code hash (names/version checked)."""
+    from scripts.features import fourier_peaks as fp
+    t = ife.load_table(path, root, data, split)
+    if t["names"] != list(fp.NAMES):
+        raise ValueError(f"{path}: columns differ from scripts/features/fourier_peaks.py NAMES (re-extract)")
+    with np.load(ife._resolve(path), allow_pickle=False) as z:
+        t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
+    if version != fp.FEATURE_VERSION:
+        raise ValueError(f"{path}: feature version {version}, code is {fp.FEATURE_VERSION} (re-extract)")
+    return t
+
+
+def peaks_checks(t, fft_split, path="peaks table"):
+    """The selected peaks are exactly those behind the variant table's peak.k1/k3/k10 (log10 of summed |U|² equals
+    them), and missingness is consistent (p, Re, Im, u, v missing exactly where a rank is unavailable)."""
+    from scripts.features import fourier_peaks as fp
+    col, vcol = {n: j for j, n in enumerate(t["names"])}, {n: j for j, n in enumerate(fft_split["names"])}
+    X = t["X"]
+    for ch in fp.CHANNELS:
+        for k in (1, 3, 10):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                s = np.log10(sum(X[:, col[f"pk.{ch}.p{j}"]] for j in range(1, k + 1)))
+            ref = fft_split["X"][:, vcol[f"{ch}.base.peak.k{k}"]]
+            avail = X[:, col[f"pk.{ch}.avail{k}"]] == 1
+            if not np.allclose(s[avail], ref[avail], rtol=0, atol=1e-9):
+                raise ValueError(f"{path}: {ch} peaks differ from the variant table's peak.k{k} (stale table?)")
+        for j in range(1, fp.N_PEAKS + 1):
+            miss = X[:, col[f"pk.{ch}.avail{j}"]] == 0
+            for key in ("p", "re", "im", "u", "v"):
+                if not np.array_equal(np.isnan(X[:, col[f"pk.{ch}.{key}{j}"]]), miss):
+                    raise ValueError(f"{path}: pk.{ch}.{key}{j} missing where rank {j} is available, or vice versa")
+
+
 def load_peaks(a, train, val, fft):
     """The §11.2 peak-component tables, or None if absent. Checks before any fit: same code for train/val, the
     selected peaks are exactly those behind the variant table's peak.k1/k3/k10 (log10 of summed |U|² equals them),
     and missingness is consistent (p, Re, Im, u, v missing exactly where a rank is unavailable)."""
-    from scripts.features import fourier_peaks as fp
     if not all(ife._resolve(p).exists() for p in (a.peaks_train, a.peaks_val)):
         return None
     out = {}
     for split, path, data in (("train", a.peaks_train, train), ("val", a.peaks_val, val)):
-        t = ife.load_table(path, getattr(a, split), data, split)
-        if t["names"] != list(fp.NAMES):
-            raise ValueError(f"{path}: columns differ from scripts/features/fourier_peaks.py NAMES (re-extract)")
-        with np.load(ife._resolve(path), allow_pickle=False) as z:
-            t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
-        if version != fp.FEATURE_VERSION:
-            raise ValueError(f"{path}: feature version {version}, code is {fp.FEATURE_VERSION} (re-extract)")
-        col, vcol = {n: j for j, n in enumerate(t["names"])}, {n: j for j, n in enumerate(fft[split]["names"])}
-        X = t["X"]
-        for ch in fp.CHANNELS:
-            for k in (1, 3, 10):
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    s = np.log10(sum(X[:, col[f"pk.{ch}.p{j}"]] for j in range(1, k + 1)))
-                ref = fft[split]["X"][:, vcol[f"{ch}.base.peak.k{k}"]]
-                avail = X[:, col[f"pk.{ch}.avail{k}"]] == 1
-                if not np.allclose(s[avail], ref[avail], rtol=0, atol=1e-9):
-                    raise ValueError(f"{path}: {ch} peaks differ from the variant table's peak.k{k} (stale table?)")
-            for j in range(1, fp.N_PEAKS + 1):
-                miss = X[:, col[f"pk.{ch}.avail{j}"]] == 0
-                for key in ("p", "re", "im", "u", "v"):
-                    if not np.array_equal(np.isnan(X[:, col[f"pk.{ch}.{key}{j}"]]), miss):
-                        raise ValueError(f"{path}: pk.{ch}.{key}{j} missing where rank {j} is available, or vice versa")
+        t = peaks_table(path, getattr(a, split), data, split)
+        peaks_checks(t, fft[split], path)
         out[split] = t
     if out["train"]["code_sha256"] != out["val"]["code_sha256"]:
         raise SystemExit("Train and validation peak tables were extracted with different feature code")
@@ -399,23 +412,29 @@ def representation(recipes, runner, peaks, winners, stages, selection):
             stages["E"].append(cid)
 
 
+def phase_table(path, root, data, split):
+    """One split's §12 phase table joined to data's rows, with its code hash (names/version checked)."""
+    from scripts.features import fourier_phase as fph
+    t = ife.load_table(path, root, data, split)
+    if t["names"] != list(fph.NAMES):
+        raise ValueError(f"{path}: columns differ from scripts/features/fourier_phase.py NAMES (re-extract)")
+    with np.load(ife._resolve(path), allow_pickle=False) as z:
+        t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
+    if version != fph.FEATURE_VERSION:
+        raise ValueError(f"{path}: feature version {version}, code is {fph.FEATURE_VERSION} (re-extract)")
+    return t
+
+
 def load_phase(a, train, val, fft):
     """The §12 phase tables, or None if absent. Checks before any fit: same code/version for train and val; the
     amplitude-ranked cells give exactly R0's power shares (ph.R.diag.P.* = R.base.S.*, atol 1e-9), so support,
     cutoffs and ranking are R0's; zero spectra agree with R0's missing shares; every value is missing exactly for a
     zero spectrum; |M2|, |M4| <= 1. Returns the tables plus the check summary."""
-    from scripts.features import fourier_phase as fph
     if not all(ife._resolve(p).exists() for p in (a.phase_train, a.phase_val)):
         return None
     out, checks = {}, {}
     for split, path, data in (("train", a.phase_train, train), ("val", a.phase_val, val)):
-        t = ife.load_table(path, getattr(a, split), data, split)
-        if t["names"] != list(fph.NAMES):
-            raise ValueError(f"{path}: columns differ from scripts/features/fourier_phase.py NAMES (re-extract)")
-        with np.load(ife._resolve(path), allow_pickle=False) as z:
-            t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
-        if version != fph.FEATURE_VERSION:
-            raise ValueError(f"{path}: feature version {version}, code is {fph.FEATURE_VERSION} (re-extract)")
+        t = phase_table(path, getattr(a, split), data, split)
         checks[split] = phase_table_checks(t["X"], fft[split], path)
         out[split] = t
     if out["train"]["code_sha256"] != out["val"]["code_sha256"]:

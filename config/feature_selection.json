@@ -1,0 +1,96 @@
+{
+  "plan": "docs/feature_selection_plan.md",
+  "note": "Edit fixed/candidates (python -m ml.feature_catalogue --list prints every unit). Data are the v2-220 manifests (parts v2, ext62, small28); tables are extracted per part (python -m ml.feature_catalogue --commands). Train/val only; test paths are refused.",
+  "data": {
+    "train": "runs/dataset-v2-220-train/manifest.json",
+    "val": "runs/dataset-v2-220-val/manifest.json"
+  },
+  "output": "ml/runs/feature-selection-v220",
+  "tables": {
+    "image": "runs/feature-selection-v220/tables/{part}/image_{split}.npz",
+    "fft": "runs/feature-selection-v220/tables/{part}/fft_{split}.npz",
+    "peaks": "runs/feature-selection-v220/tables/{part}/peaks_{split}.npz",
+    "phase": "runs/feature-selection-v220/tables/{part}/phase_{split}.npz",
+    "polar": "runs/feature-selection-v220/tables/{part}/polar_{split}.npz",
+    "paper": "runs/feature-selection-v220/tables/{part}/paper_{split}.npz",
+    "energy": "runs/feature-selection-v220/tables/{part}/energy_{split}.npz"
+  },
+  "fixed": [],
+  "candidates": [
+    "all22",
+    "energy:E0",
+    "energy:E-tail",
+    "fft:C0+R0",
+    "fft:Cpeak",
+    "fft:Cpatch",
+    "fft:Rscore+H",
+    "phase:Ramp",
+    "phase:M2",
+    "phase:M4",
+    "harmonic:H3",
+    "paper:P17-paper",
+    "radii:A",
+    "radii:P"
+  ],
+  "split_columns": [
+    "all22"
+  ],
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "trial_seed": 42,
+  "confirm_seeds": [
+    45,
+    46,
+    47
+  ],
+  "bootstrap": 1000,
+  "margin": 0.01,
+  "corr": 0.9,
+  "bins": 10,
+  "boruta": {
+    "perc": 75,
+    "alpha": 0.1,
+    "two_step": true,
+    "max_iter": 300,
+    "seed": 0
+  },
+  "screen_override": {},
+  "optuna": {
+    "trials": 120,
+    "startup": 10,
+    "confirm_top": 3
+  },
+  "baselines": {
+    "INC": [
+      "all22",
+      "energy:E0",
+      "radii:A",
+      "fft:Cpeak",
+      "fft:Cpatch",
+      "fft:Rscore+H"
+    ],
+    "S": [
+      "all22",
+      "energy:E0",
+      "radii:A",
+      "fft:C0+R0"
+    ],
+    "AP": [
+      "all22",
+      "radii:A",
+      "radii:P"
+    ],
+    "AP+E0+F": [
+      "all22",
+      "radii:A",
+      "radii:P",
+      "energy:E0",
+      "fft:Cpeak",
+      "fft:Cpatch",
+      "fft:Rscore+H"
+    ]
+  }
+}

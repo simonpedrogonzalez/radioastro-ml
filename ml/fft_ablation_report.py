@@ -493,8 +493,9 @@ def write(output, recipes, registry, stages, selection, seeds, val, boots, margi
 def recommend(an, ids, total, references, incumbent, margin):
     """Per lead metric (key; the other lead metric is `other`). A configuration c may be recommended only if it passes
     the plan's joint guard against every SIMPLER reference and against the INCUMBENT (whatever its size): better on
-    key (>= margin, interval below 0) and other's upper bound <= +margin. Candidates in order: the numerical winner,
-    then the references by score; the first that passes is used. If none passes, the incumbent (status quo) is kept.
+    key (>= margin, interval below 0) and other's upper bound <= +margin. Candidates in order: every configuration by
+    score (the numerical winner first), then the references by score; the first that passes is used (before
+    2026-12-03 only the winner and the references were tried, so a passing runner-up was missed). If none passes, the incumbent (status quo) is kept.
     A simpler configuration equivalent to the choice on both eC and J ("same") replaces it only if it passes the guard
     too (or the choice is the status-quo fallback). Returns {key: dict(winner, use, text, ...)}."""
     refs = [c for c in dict.fromkeys([*references, incumbent]) if c in an.sc]
@@ -517,7 +518,8 @@ def recommend(an, ids, total, references, incumbent, margin):
     rec = {}
     for key, other in (("eC", "J"), ("J", "eC")):
         w = min(ids, key=lambda c: (an.point[c][key], total[c], c))
-        candidates = list(dict.fromkeys([w] + sorted(refs, key=lambda c: (an.point[c][key], total[c], c))))
+        score = lambda c: (an.point[c][key], total[c], c)
+        candidates = list(dict.fromkeys([w] + sorted(ids, key=score) + sorted(refs, key=score)))
         failed, use = {}, None
         for c in candidates:
             f = failures(c, key, other)
