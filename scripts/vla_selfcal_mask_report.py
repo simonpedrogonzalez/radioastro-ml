@@ -75,14 +75,15 @@ def report(output):
 
     output = output.resolve()
     p = json.loads((output / "plan.json").read_text())
-    source_run = Path(p["source_run"])
-    sp = json.loads((source_run / "plan.json").read_text())
-    snr0 = {x["id"]: x["nominal_source_snr"] for x in sp["prepared_sources"]}
+    from scripts.vla_pipeline_qa import case_runs, source_runs
+    snr0 = {x["id"]: x["nominal_source_snr"] for run in source_runs(p)
+            for x in json.loads((run / "plan.json").read_text())["prepared_sources"]}
+    run_of = case_runs(p)
     rows, figs = [], []
     for path in sorted((output / "results").glob("*.json")):
         r = json.loads(path.read_text())
         rec, ev = r["recipe_record"], r["evaluation"]
-        committed = json.loads((source_run / "cases" / r["case"] / "case.json").read_text())
+        committed = json.loads((run_of[r["case"]] / "cases" / r["case"] / "case.json").read_text())
         c = committed["case"]
         kind = KIND[(c["A"] != 1) + 2 * (c["phi_deg"] != 0) + 4 * (c["a"] != 1)]
         from scripts.vla_pipeline_qa import pipeline_notes, safe

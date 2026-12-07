@@ -12,6 +12,7 @@ hifv_flagtargetsdata versus the documented calflag + hifv_flagtargetsdata). The 
 Stages (ML runtime; CASA work is launched as subprocesses, B uses bin/run casa-pipeline):
   python -m scripts.vla_pipeline_qa --output OUT --plan --source-run runs/dataset-v2-matched-smoke-20261105 \
         --experiment A --cases all
+      (--source-run may also be a dataset manifest, e.g. runs/dataset-v2-220-test/manifest.json: every part)
   python -m scripts.vla_pipeline_qa --output OUT --execute --parallel 3
   python -m scripts.vla_pipeline_qa --output OUT --report
 Per case: regenerate observed.ms (audited against the committed case only with --verify-regeneration) ->
@@ -102,9 +103,10 @@ def spread_sources(source_plan, n):
     return {ids[round(i * (len(ids) - 1) / max(1, n - 1))] for i in range(n)}
 
 
-def select_cases(source_plan, committed, spec):
+def select_cases(source_plan, committed, spec, partial=False):
     """'all', 'representative[:N]' (control + masks 1..7 of the first recipe), 'controls[:N]'
-    (N sources evenly spread in S/N) or comma-separated case ids."""
+    (N sources evenly spread in S/N) or comma-separated case ids (partial: keep the ids in committed, the caller
+    checks the rest; used per part of a manifest)."""
     if spec == "all":
         return sorted(committed)
     kind, _, count = spec.partition(":")
@@ -123,6 +125,8 @@ def select_cases(source_plan, committed, spec):
             picked += [control] + [by_mask[m] for m in (1, 2, 4, 3, 5, 6, 7) if m in by_mask]
         return [c for c in picked if c in committed]
     ids = [x.strip() for x in spec.split(",") if x.strip()]
+    if partial:
+        return [c for c in ids if c in committed]
     missing = set(ids) - set(committed)
     if missing:
         raise ValueError(f"Cases not committed in the source run: {sorted(missing)}")
@@ -155,17 +159,55 @@ def variant_label(options):
     return label + ("" if options.get("calonly_model_fix", True) else ", calonly model fix OFF (unmodified pipeline)")
 
 
+def manifest_parts(path):
+    """(run folder, case ids of its manifest rows) per part of a dataset manifest (scripts/dataset_v21.py): part
+    hashes and the row filter are checked on load, so a manifest selects exactly the cases of its rows."""
+    from scripts.dataset_v21 import _resolve, load_manifest
+    manifest = json.loads(path.read_text())
+    rows = load_manifest(path)
+    out = []
+    for e in manifest["parts"]:
+        ids = {str(c).split("/", 1)[1] for c, t in zip(rows["case_ids"], rows["part"]) if t == e["tag"] and str(c)}
+        out.append((_resolve(e["run"]).resolve(), ids))
+    return out
+
+
+def source_runs(p):
+    """Source run folders of a plan: the manifest parts, else the one source run."""
+    return [Path(x["run"]) for x in p["parts"]] if p.get("parts") else [Path(p["source_run"])]
+
+
+def case_runs(p):
+    """{case id: its source run folder} for every planned case."""
+    return {u["case"]: Path(u.get("source_run", p["source_run"])) for u in p["units"]}
+
+
 def plan(output, source_run, experiment, recipes, cases, reproduce, model, model_names, verify_regeneration=False,
          native_diagnostics=False, selfcal_imsize=None, selfcal_masking="auto", calonly_model_fix=True, keep_work=False,
          pipeline_weblog=False):
     output, source_run = output.resolve(), source_run.resolve()
-    sp = json.loads((source_run / "plan.json").read_text())
-    committed = {p.parent.name for p in (source_run / "cases").glob("*/case.seal.json")}
-    selected = select_cases(sp, committed, cases)
+    parts = manifest_parts(source_run) if source_run.is_file() else None
+    run_of, selected, repro = {}, [], set()
+    for run, keep in (parts or [(source_run, None)]):
+        sp = json.loads((run / "plan.json").read_text())
+        committed = {p.parent.name for p in (run / "cases").glob("*/case.seal.json")}
+        if keep is not None:
+            committed &= keep
+        picked = select_cases(sp, committed, cases, partial=parts is not None)
+        if reproduce != "none":
+            repro |= set(select_cases(sp, committed, reproduce, partial=parts is not None)) & set(picked)
+        for c in picked:
+            if c in run_of:
+                raise ValueError(f"Case {c} is in two source runs: {run_of[c]}, {run}")
+            run_of[c] = run
+        selected += picked
+    if parts is not None and cases.partition(":")[0] not in ("all", "representative", "controls"):
+        missing = {x.strip() for x in cases.split(",") if x.strip()} - set(selected)
+        if missing:
+            raise ValueError(f"Cases not committed in any manifest part: {sorted(missing)}")
     recipes = recipes or recipe_names(experiment)
     if any(parse(r)[0] != experiment for r in recipes):
         raise ValueError("All recipes must belong to the chosen experiment")
-    repro = set(select_cases(sp, committed, reproduce)) & set(selected) if reproduce != "none" else set()
     if experiment == "A" and (native_diagnostics or selfcal_imsize or selfcal_masking != "auto" or not calonly_model_fix
                               or pipeline_weblog):
         raise ValueError("--native-diagnostics, --selfcal-imsize, --selfcal-masking, --no-calonly-model-fix and "
@@ -177,15 +219,20 @@ def plan(output, source_run, experiment, recipes, cases, reproduce, model, model
     payload = dict(schema=2, design="docs/vla_pipeline_qa_experiment_draft.md", experiment=experiment,
                    verify_regeneration=bool(verify_regeneration), reproduce=reproduce, options=options,
                    variant=variant_label(options),
-                   source_run=str(source_run), source_plan_sha256=file_sha(source_run / "plan.json"),
+                   source_run=str(source_run),
+                   source_plan_sha256=file_sha(source_run if parts else source_run / "plan.json"),
                    recipes=recipes, settings=dict(A=A_SETTINGS, B=B_SETTINGS)[experiment],
                    model=None if model is None else dict(path=str(Path(model).resolve()), names=model_names),
                    units=[dict(case=c, reproduce=c in repro) for c in selected])
+    if parts is not None:              # a dataset manifest: every case records the part run it comes from
+        payload["parts"] = [dict(run=str(run), plan_sha256=file_sha(run / "plan.json")) for run, _ in parts]
+        for u in payload["units"]:
+            u["source_run"] = str(run_of[u["case"]])
     path = output / "plan.json"
     if path.exists() and json.loads(path.read_text()) != json.loads(json.dumps(payload, default=str)):
         raise ValueError("Plan changed; use a fresh output directory")
     write_json(path, payload)
-    print("PLAN", experiment, len(selected), "cases x", len(recipes), "recipes;", len(repro), "reproduction checks;",
+    print("PLAN", experiment, len(selected), "cases" + (f" from {len(parts)} manifest parts" if parts else ""), "x", len(recipes), "recipes;", len(repro), "reproduction checks;",
           "regeneration audit", "on" if verify_regeneration else "off", ";", variant_label(options) or "")
 
 
@@ -339,7 +386,7 @@ def pipeline_notes(log, limit=400):
 
 
 def source_paths(p, case_id):
-    source_run = Path(p["source_run"])
+    source_run = case_runs(p)[case_id] if p.get("parts") else Path(p["source_run"])
     sp = json.loads((source_run / "plan.json").read_text())
     source_plan = next(s for s in sp["source_plans"] if any(c["id"] == case_id for c in s["cases"]))
     prepared = next(x for x in sp["prepared_sources"] if x["id"] == source_plan["source"])
@@ -513,13 +560,14 @@ def same_rows(a, b):
 
 
 def case_context(output, case_id):
-    from scripts import create_dataset_v1 as g
+    """The case and its thermal source, read with the source run's own configuration (thermal_dir of extension
+    runs; legacy v2 runs have none and use the v1 thermal directory)."""
+    from scripts.create_dataset_v2 import thermal_source
     p = json.loads((output / "plan.json").read_text())
     source_run, sp, source_plan, prepared = source_paths(p, case_id)
     c = next(x for x in source_plan["cases"] if x["id"] == case_id)
-    manifest = json.loads((g.THERMAL_DIR / "report.json").read_text())
-    source = g._thermal_source(g.THERMAL_DIR, manifest, prepared["id"])
-    return p, source_run, source_plan, prepared, c, source
+    config = sp["configuration"]
+    return p, source_run, source_plan, prepared, c, thermal_source(config, prepared["id"]), config
 
 
 def casa_regen(output, case_id):
@@ -535,10 +583,10 @@ def casa_regen(output, case_id):
     from scripts.simulation import add_thermal_noise_inplace, initialize_weights
 
     output = output.resolve()
-    p, source_run, source_plan, prepared, c, source = case_context(output, case_id)
+    p, source_run, source_plan, prepared, c, source, config = case_context(output, case_id)
     verify = bool(p.get("verify_regeneration"))
     mismatches = []
-    flux_spec = original_flux_spec(source)
+    flux_spec = original_flux_spec(source, config)
     noise_model, noise_params, sigma = g._noise_request(source)
     if verify:
         committed = json.loads((source_run / "cases" / case_id / "case.json").read_text())
@@ -554,7 +602,7 @@ def casa_regen(output, case_id):
     work = output / "work" / case_id
     shutil.rmtree(work, ignore_errors=True); work.mkdir(parents=True)
     os.chdir(work)
-    v = prepare_v(source, work, flux_spec["sky"], v2=True)
+    v = prepare_v(source, work, flux_spec["sky"], v2=True, simulation_flags=config.get("simulation_flags"))
     initialize_weights(v, sigma)
     regular = work / "regular.ms"
     shutil.copytree(v, regular)
@@ -1258,7 +1306,7 @@ def casa_image(output, case_id, label, ms, dirty_reference="auto"):
     (niter 0) of V0 with the output's flags and weights on the same evaluation grid."""
     from scripts.recovery_products import recovery_products
     output = output.resolve()
-    p, source_run, source_plan, prepared, c, source = case_context(output, case_id)
+    p, source_run, source_plan, prepared, c, source, config = case_context(output, case_id)
     from scripts.create_dataset_v2 import original_flux_spec
     from scripts import create_dataset_v1 as g
     _, _, sigma = g._noise_request(source)
@@ -1268,7 +1316,7 @@ def casa_image(output, case_id, label, ms, dirty_reference="auto"):
     scratch = output / "work" / case_id / f"img_{label}"
     shutil.rmtree(scratch, ignore_errors=True); scratch.mkdir(parents=True)
     os.chdir(scratch)
-    complete, image_cell = recovery_products(output, folder, source, original_flux_spec(source)["sky"], sigma,
+    complete, image_cell = recovery_products(output, folder, source, original_flux_spec(source, config)["sky"], sigma,
                                              prepared["settings_hash"], v)
     cell = output / "cases" / case_id / label
     if cell.exists():
@@ -1790,7 +1838,9 @@ def main():
     st.add_argument("--casa-recipe", nargs=2, metavar=("CASE", "RECIPE"), help=argparse.SUPPRESS)
     st.add_argument("--casa-image", nargs=4, metavar=("CASE", "LABEL", "MS", "DIRTY_REF"), help=argparse.SUPPRESS)
     st.add_argument("--probe-pipeline", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--source-run", type=Path)
+    ap.add_argument("--source-run", type=Path,
+                    help="A matched-v2 run folder, or a dataset manifest (e.g. runs/dataset-v2-220-test/manifest.json): "
+                         "then the cases of its rows from every part; representative/controls pick N sources per part")
     ap.add_argument("--experiment", choices=("A", "B"))
     ap.add_argument("--recipes", nargs="*", help="Subset of recipe names (default: all of the experiment)")
     ap.add_argument("--cases", default="representative", help="all | representative | comma-separated case ids")

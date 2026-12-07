@@ -382,6 +382,34 @@ class OptunaParts(unittest.TestCase):
         self.assertEqual(len(fo.picks(front, 9, second)), 7)               # capped by distinct subsets
         self.assertEqual([x["number"] for x in fo.picks(front, 3, second)], [0, 4, 2])
 
+    def test_picks_count_distinct_input_matrices(self):
+        # trials 1 and 3 have different units but the same columns (overlapping units): one confirmation slot
+        cols = {"a": {"x"}, "b": {"y"}, "ab": {"x", "y"}, "c": {"z"}}
+        mk = lambda n, e, j, units: dict(number=n, eC=e, J=j, units=units, n_units=len(units))
+        front = [mk(0, 1, 5, ["c"]), mk(1, 2, 3, ["a", "b"]), mk(2, 5, 1, ["a"]), mk(3, 2.1, 2.9, ["ab"])]
+        key = lambda t: frozenset(set().union(*(cols[u] for u in t["units"])))
+        p = fo.picks(front, 4, (), key)
+        self.assertEqual(len({key(x) for x in p}), len(p))
+        self.assertEqual(len(p), 3)                                        # only 3 distinct matrices exist
+        self.assertEqual(len(fo.picks(front, 4)), 4)                       # default key: unit sets
+
+    def test_report_figures_keep_references(self):
+        from unittest.mock import MagicMock, patch
+        ids = ["FULL", "SCREENED", *[f"PICK{i}" for i in range(1, 7)], "B", "INC", "S", "AP", "AP+E0+F"]
+        drawn = []
+        sc = MagicMock(margin=.01, W=np.ones((3, 2)), val={"source_ids": ["s1", "s2"]})
+        sc.runner.seeds = [45]
+        stub = {n: MagicMock(return_value="") for n in ("write_csv", "leaderboard_plot", "leaderboard",
+                                                       "metrics_tables", "bin_table", "flat_table")}
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(fs, **stub), \
+                patch.object(fs, "bin_figure", lambda sc, bins, group, *a: drawn.append(group)):
+            fs.report(tmp, "t", "", sc, ids, {c: c for c in ids}, "FULL", plot_groups=[
+                ("picks", ["FULL", *ids[2:8]]), ("refs", ["FULL", "SCREENED", "B", "INC", "S", "AP", "AP+E0+F"])])
+            page = (Path(tmp) / "report.html").read_text()
+        self.assertEqual(sorted({c for g in drawn for c in g}), sorted(ids))
+        self.assertTrue(all(g[0] == "FULL" and len(g) <= len(fs.COLORS) for g in drawn))
+        self.assertIn("bins_2.png", page)
+
     def test_journal_of_another_experiment_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = fo.study_for(Path(tmp) / "j.journal", 2, dict(forced=["M2"]))

@@ -600,5 +600,55 @@ class V5ReportTests(unittest.TestCase):
             cmp.build([Path("run1")], Path("unused"), "r.html", eps_rms=-1.)
 
 
+class ManifestPlanTests(unittest.TestCase):
+    """--source-run with a dataset manifest: cases of its rows from every part, each recording its own run."""
+
+    def part(self, root, tag, source, seed, cases):
+        import json
+        run = root / tag
+        recipes = [dict(id=f"{source}-r", amp_band="strong", phase_band="strong", A=2.)]
+        rows = [dict(case=c, mask=m, recipe="" if m == 0 else f"{source}-r") for c, m in cases]
+        plan = dict(split="test", configuration=dict(seed=seed),
+                    prepared_sources=[dict(id=source, nominal_source_snr=100.)],
+                    source_plans=[dict(source=source, recipes=recipes, rows=rows,
+                                       cases=[dict(id=c) for c, _ in cases])])
+        (run / "cases").mkdir(parents=True)
+        (run / "plan.json").write_text(json.dumps(plan))
+        for c, _ in cases:
+            (run / "cases" / c).mkdir()
+            (run / "cases" / c / "case.seal.json").write_text("{}")
+        n = len(cases)
+        b = np.array([[m & 1, m & 2, m & 4] for _, m in cases], bool)
+        np.savez(run / "test.npz", feature_names=np.array(["f"]), row_ids=np.array([c for c, _ in cases]),
+                 case_ids=np.array([c for c, _ in cases]), recipe_ids=np.array([r["recipe"] for r in rows]),
+                 b=b, params=np.ones((n, 3)), source_ids=np.array([source] * n), X=np.zeros((n, 1)))
+        return run
+
+    def test_plan_from_manifest(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from scripts import dataset_v21
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = self.part(root, "v2", "S1", 1, [("S1-c0", 0), ("S1-c1", 1)])
+            b = self.part(root, "ext", "S2", 2, [("S2-c0", 0), ("S2-c5", 5)])
+            (b / "cases" / "S2-extra").mkdir()                          # committed but not a manifest row
+            (b / "cases" / "S2-extra" / "case.seal.json").write_text("{}")
+            manifest = root / "m" / "manifest.json"
+            from unittest.mock import patch
+            with patch.object(dataset_v21, "summary"):                 # HTML summary: not under test
+                dataset_v21.build(manifest, "test", [("v2", str(a)), ("ext", str(b))], False, None)
+            q.plan(root / "out", manifest, "A", None, "all", "none", None, None)
+            p = json.loads((root / "out" / "plan.json").read_text())
+            self.assertEqual(q.case_runs(p), {"S1-c0": a.resolve(), "S1-c1": a.resolve(),
+                                              "S2-c0": b.resolve(), "S2-c5": b.resolve()})
+            self.assertEqual(q.source_runs(p), [a.resolve(), b.resolve()])
+            self.assertEqual(q.source_paths(p, "S2-c5")[0], b.resolve())
+            q.plan(root / "ids", manifest, "A", None, "S1-c1,S2-c0", "none", None, None)
+            with self.assertRaises(ValueError):
+                q.plan(root / "bad", manifest, "A", None, "S1-c1,S2-extra", "none", None, None)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -64,11 +64,7 @@
   "optuna": {
     "trials": 300,
     "startup": 20,
-    "confirm_top": 6,
-    "starts": {
-      "AP+E0+F - flux/peak": {"baseline": "AP+E0+F", "remove": ["all22/model.flux_over_restored_peak_per_beam"]},
-      "S - flux/peak": {"baseline": "S", "remove": ["all22/model.flux_over_restored_peak_per_beam"]}
-    }
+    "confirm_top": 6
   },
   "baselines": {
     "INC": [

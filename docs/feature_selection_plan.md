@@ -567,10 +567,49 @@ and C0 is in S (best eC < 0.1 RMSE). Boruta's 17 rejected columns still do not c
   Pareto layer) from every pick so far, then the next Pareto layer once the front is used up (`why` = `spread` /
   `spread (2nd front)`). Reduced config `confirm_top` 6: 13 confirmation sets (FULL, SCREENED, ≤ 6 picks, B, INC, S,
   AP, AP+E0+F) × seeds 45–47.
-- **Extra starts.** `optuna.starts` = `{name: {"baseline": b, "remove": [units]}}`, queued with the other starts but
+- **Extra starts** (superseded for the reduced config by §20: not used). `optuna.starts` = `{name: {"baseline": b, "remove": [units]}}`, queued with the other starts but
   not confirmed. Reduced config: AP+E0+F and S without `all22/model.flux_over_restored_peak_per_beam` (its removal from
   FULL: eC +7.3% better, interval [+0.4, +9.0]). The starts are part of the study identity: an existing
   `optuna.journal` made before this change is refused; use a fresh `--output` (or move the old folder).
 
 Fresh seeds measure training variability only; the picks are still selected on the same validation sources, so the
 final choice needs the reserved test evaluation.
+
+## 20. Continue the finished 300-trial study (2026-12-07)
+
+The reduced study finished (300 trials, confirmed with seeds 45–47): PICK1 (trial 279, 99 inputs) eC .1070 / J .9745,
+eC 25.3% better than FULL (interval 4.1–32.7%); PICK2 (trial 25) best J .8638 and lowest eC < 0.1 RMSE; PICK3
+(trial 160) worse than FULL on any-corruption macro F1. The verdict "keep FULL" is the guard's fallback (no set
+improves one objective with the other's interval bounded at +1%), not evidence that FULL is best.
+
+- **No new search.** The two §19 extra starts are removed from `config/feature_selection_reduced.json`, so the study
+  identity equals the finished journal's (same starts, startup, search, data and feature hashes) and the run
+  continues it: trials are already 300, so no trial is added. `confirm_top` 6 is not in the identity and not in the
+  fit provenance, so PICK1–3 and the references are reused as they are (same ids and units: the three anchors are
+  unchanged) and only PICK4–6 (spread points of the front, then the next layer) are fitted with seeds 45–47.
+
+      bin/run ml python -m ml.feature_selection --config config/feature_selection_reduced.json --steps optuna
+
+  (equivalently `python -m ml.feature_optuna --config config/feature_selection_reduced.json --screen
+  ml/runs/feature-selection-v220-reduced/screen.json --output ml/runs/feature-selection-v220-reduced/optuna`).
+  If it stops with "belongs to a different experiment", something else changed: do not use a fresh output; compare
+  the journal's `identity_detail` with the current one.
+
+- **Direct paired comparisons** from saved confirmation predictions (no fitting, `ml.feature_compare` reads the
+  confirm folder read-only; the changes and source-bootstrap intervals are relative to `--ref`):
+
+      C=ml/runs/feature-selection-v220-reduced/optuna/confirm
+      bin/run ml python -m ml.feature_compare --config config/feature_selection_reduced.json --source $C --best PICK1 --ref AP+E0+F
+      bin/run ml python -m ml.feature_compare --config config/feature_selection_reduced.json --source $C --best PICK2 --ref INC
+
+  Run them after the continuation if PICK4–6 should be compared too (same pattern).
+
+- **Next, not implemented:** refine around the strongest confirmed combinations, keeping the objectives and search
+  units. The picks are still selected on the validation sources; the final choice needs the reserved test.
+
+**Review fixes (2026-12-07).** (1) Picks are distinct by input columns, not by unit lists: overlapping units can give
+the same matrix (an audit found six picks with five distinct matrices; the duplicate wasted a slot). `picks(key=)`;
+`run()` passes `cat.columns(units)`. (2) The eC-bin figure holds at most 8 sets, so with six picks the references
+dropped out of it. `fs.report(plot_groups=...)` draws one figure per group; Optuna draws "picks against FULL"
+(FULL + PICK1–6) and "references against FULL" (FULL, SCREENED, B, INC, S, AP, AP+E0+F). Other reports unchanged.
+If PICK1–3 of the finished study had shared a matrix, their numbering would now change; the audit found them distinct.

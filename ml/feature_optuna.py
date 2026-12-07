@@ -76,23 +76,25 @@ def scaled_distance(front):
     return np.hypot(norm(ec), norm(J))
 
 
-def picks(front, k, second=()):
+def picks(front, k, second=(), key=None):
     """Pareto points: lowest eC, lowest J, the balanced point (smallest scaled distance to the ideal corner); distinct
     subsets, <= k; ties -> fewer units, then trial number. Remaining slots (k > 3) are filled by spread: the front
     point farthest (min-max-scaled eC, J over front + second) from every pick so far, then the same over `second`
-    (the next Pareto layer) once the front is used up."""
+    (the next Pareto layer) once the front is used up. key(trial) says when two trials are the same set (default its
+    unit set; run() passes the input columns, since overlapping units can give the same matrix)."""
     if not front:
         return []
     ec, J, d = np.array([t["eC"] for t in front]), np.array([t["J"] for t in front]), scaled_distance(front)
     order = lambda v: min(range(len(front)), key=lambda i: (v[i], front[i]["n_units"], front[i]["number"]))
+    key = key or (lambda t: frozenset(t["units"]))
     out = []
-    new = lambda t: not any(set(o["units"]) == set(t["units"]) for o in out)
+    new = lambda t: not any(key(o) == key(t) for o in out)
     for i, why in ((order(ec), "lowest eC"), (order(J), "lowest J"), (order(d), "balanced")):
         t = front[i]
         if new(t):
             out.append(dict(t, why=[why]))
         else:
-            next(o for o in out if set(o["units"]) == set(t["units"]))["why"].append(why)
+            next(o for o in out if key(o) == key(t))["why"].append(why)
     pool = list(front) + list(second)
     lo = np.array([min(t["eC"] for t in pool), min(t["J"] for t in pool)])
     span = np.array([max(t["eC"] for t in pool), max(t["J"] for t in pool)]) - lo
@@ -213,7 +215,8 @@ def run(a):
     if not trials:
         raise SystemExit("No complete trial (run without --report-only)")
     front = pareto(trials)
-    chosen = picks(front, opt["confirm_top"], pareto([t for t in trials if t["number"] not in {f["number"] for f in front}]))
+    chosen = picks(front, opt["confirm_top"], pareto([t for t in trials if t["number"] not in {f["number"] for f in front}]),
+                   key=lambda t: frozenset(cat.columns(t["units"])))
     # ---- confirmation with fresh seeds
     _, _, _, conf = fs.setup(a.config, out / "confirm", a.jobs, seeds=cfg["confirm_seeds"], fit=not a.report_only)
     sets = [("FULL", cat.fixed + cat.candidates, "fixed + every candidate"),
@@ -292,8 +295,11 @@ def run(a):
                 ("Confirmed sets", rep.table(["Set", "What", "Inputs", "Units beyond the fixed ones"], set_rows, 1)),
                 ("Search", "<img src='assets/pareto.png'>" + rep.table(
                     ["Search unit", f"in the {len(best)} trials closest to the ideal corner", "in all trials"], freq, 1))]
+    pick_ids = [c for c, _, _ in sets if c.startswith("PICK")]
     fs.report(conf.output, "Feature selection 3: Optuna", intro, sc, ids, labels, "FULL", sections,
-              train_eC=fs.train_eC(cat))
+              train_eC=fs.train_eC(cat), plot_groups=[
+                  ("Optuna picks against FULL", ["FULL", *pick_ids]),
+                  ("References against FULL", ["FULL", "SCREENED", "B", *baselines])])
     atomic_write_json(out / "summary.json", dict(
         verdict=verdict, other_targets_worse=flags, trials=trials, pareto=[t["number"] for t in front], picks=chosen,
         sets={c: u for c, u, _ in sets}, recommendation=None if rec is None else

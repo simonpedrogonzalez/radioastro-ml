@@ -905,3 +905,31 @@ bin/run ml scripts/vla_pipeline_qa.py --report --output runs/vla-pipeline-qa-v2-
 # any other run or multi-run comparison the same way, e.g.
 bin/run ml scripts/vla_pipeline_qa_compare.py --output runs/<compare-output> runs/<run1> runs/<run2> ...
 ```
+
+## Dataset manifests as source (2026-12-07)
+
+`--source-run` also accepts a dataset manifest (`scripts/dataset_v21.py`, e.g. `runs/dataset-v2-220-test/manifest.json`
+= parts v2 (22 sources), ext62 (8), small28 (3)). Planning loads the manifest (part hashes and row filter checked) and
+takes, per part, the committed cases of its manifest rows; `all` = every such case, `representative:N` / `controls:N`
+pick N sources *per part*, comma ids may come from any part. A case id in two parts is refused. `plan.json` keeps
+`source_run` = the manifest, `source_plan_sha256` = manifest hash, adds `parts` (run, plan hash) and records each unit's
+`source_run`; single-run plans are unchanged. Report, comparison, mask report and `ml.pipeline_qa_models` read each
+case from its own part.
+
+Regeneration now follows the source run's own configuration (`thermal_dir`, flux policy, `simulation_flags`) exactly
+as `create_dataset_v2_matched.execute_unit`; before, it always used the legacy v1 thermal directory and legacy flux,
+which is wrong for ext62/small28. Checked identical for legacy v2 runs. Extension parts have not been regenerated
+through this path yet: run the first cases with `--verify-regeneration` (v_sha256, noise and gain hashes vs the
+committed case).
+
+Same settings as the full val run (`vla-pipeline-qa-v2-val-256-center-on-20261112-0054`: B, flagging_on, 256 px,
+center masking). Test sources: looking at these results is a test-set use.
+
+```bash
+OUT=runs/vla-pipeline-qa-v2-220-test-256-center-on-$(date +%Y%m%d)
+bin/run ml scripts/vla_pipeline_qa.py --output "$OUT" --plan --source-run runs/dataset-v2-220-test/manifest.json \
+    --experiment B --recipes B:phase_amp:flagging_on --cases all --selfcal-imsize 256 --selfcal-masking center \
+    --verify-regeneration
+bin/submit ml-cpu scripts/vla_pipeline_qa.py --output "$OUT" --execute --parallel 8
+bin/run ml scripts/vla_pipeline_qa.py --output "$OUT" --report
+```

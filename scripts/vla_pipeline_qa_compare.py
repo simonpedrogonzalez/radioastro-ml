@@ -108,17 +108,21 @@ def load(run, tol_change=TOL_CHANGE, tol_ref=TOL_REFERENCE):
     """One row per recipe of the run, holding every planned case with its v5 labels (Image is added later)."""
     run = run.resolve()
     p = json.loads((run / "plan.json").read_text())
-    source_run = Path(p["source_run"])
-    sp = json.loads((source_run / "plan.json").read_text())
-    plan_of = {c["id"]: s for s in sp["source_plans"] for c in s["cases"]}
-    masks_of = {x["id"]: str(source_run / x["reference_masks"]) for x in sp["prepared_sources"]}
-    rows_path = source_run / "rows.json"                   # per-kind removal damage d = eC(case) - eC(kind removed)
-    damage_of = ({r["case"]: r for r in json.loads(rows_path.read_text())["rows"]} if rows_path.exists() else {})
+    from scripts.vla_pipeline_qa import case_runs, source_runs
+    plan_of, masks_of, damage_of = {}, {}, {}
+    for source_run in source_runs(p):                      # one source run, or every part of a dataset manifest
+        sp = json.loads((source_run / "plan.json").read_text())
+        plan_of.update({c["id"]: s for s in sp["source_plans"] for c in s["cases"]})
+        masks_of.update({x["id"]: str(source_run / x["reference_masks"]) for x in sp["prepared_sources"]})
+        rows_path = source_run / "rows.json"               # per-kind removal damage d = eC(case) - eC(kind removed)
+        if rows_path.exists():
+            damage_of.update({r["case"]: r for r in json.loads(rows_path.read_text())["rows"]})
+    run_of = case_runs(p)
     archived = {}
 
     def eC_of(case_id):
         if case_id not in archived:
-            path = source_run / "cases" / case_id / "case.json"
+            path = run_of.get(case_id, Path(p["source_run"])) / "cases" / case_id / "case.json"
             archived[case_id] = json.loads(path.read_text()).get("eC") if path.exists() else None
         return archived[case_id]
 
@@ -145,7 +149,7 @@ def load(run, tol_change=TOL_CHANGE, tol_ref=TOL_REFERENCE):
             item = dict(case=cid, label=next(r["id"] for r in splan["rows"] if r["case"] == cid),
                         corruption=CORRUPTIONS[mask], mask=mask, d=damage_of.get(cid, {}).get("d"),
                         eC_archived=eC_of(cid), reference_id=ref.get("id"), reference_reason=ref.get("reason"),
-                        clean_before=clean_image(source_run, cid), masks=masks_of.get(splan["source"]),
+                        clean_before=clean_image(run_of.get(cid, Path(p["source_run"])), cid), masks=masks_of.get(splan["source"]),
                         id=f"{run}|{cid}|{recipe}", **labels)
             if result is None:
                 item.update(action="–", legacy=dict(category=labels["application"]),

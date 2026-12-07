@@ -439,16 +439,21 @@ def leaderboard_plot(sc, ids, labels, path):
     return True
 
 
-def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=None, train_eC=None):
-    """HTML report + metrics.csv + bins.csv: sections (list of (heading, html)) after the shared tables."""
+def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=None, train_eC=None, plot_groups=None):
+    """HTML report + metrics.csv + bins.csv: sections (list of (heading, html)) after the shared tables. The eC-bin
+    figure shows plot_ids (default ids); plot_groups (list of (caption, ids)) draws one figure per group instead.
+    Each figure holds at most len(COLORS) sets, ref always among them."""
     output = Path(output)
     (output / "assets").mkdir(exist_ok=True)
     bins = sc.bins(ids, ref)
-    plot_ids = [c for c in (plot_ids or ids) if c in ids][:len(COLORS)]
-    if ref in ids and ref not in plot_ids:
-        plot_ids = [ref] + plot_ids[:len(COLORS) - 1]
-    bin_figure(sc, sc.bins(plot_ids, ref) if plot_ids != ids else bins, plot_ids, labels, output / "assets" / "bins.png",
-               train_eC)
+    figures = []
+    for i, (caption, group) in enumerate(plot_groups or [("", plot_ids or ids)]):
+        group = [c for c in group if c in ids][:len(COLORS)]
+        if ref in ids and ref not in group:
+            group = [ref] + group[:len(COLORS) - 1]
+        name = "bins.png" if i == 0 else f"bins_{i + 1}.png"
+        bin_figure(sc, bins if group == ids else sc.bins(group, ref), group, labels, output / "assets" / name, train_eC)
+        figures.append((f"<p class='note'><b>{html.escape(caption)}</b></p>" if caption else "") + f"<img src='assets/{name}'>")
     write_csv(output, sc, ids, labels, ref, bins)
     lead_plot = (("<p class='note'>Every set against B (all22 only, the vertical line at 0), sorted by eC RMSE: % "
                   "change in eC RMSE and J with the 95% source-bootstrap interval (lower is better; green = better "
@@ -471,7 +476,7 @@ def report(output, title, intro, sc, ids, labels, ref, sections=(), plot_ids=Non
             "<h2>Performance per eC bin</h2>",
             "<p class='note'>Ten equal-count bins of validation eC, shared by all sets (as ml.compare_val_by_ec); "
             "intervals: 95% source bootstrap. Within-bin R² is unstable where a bin's eC spread is small. Dotted lines "
-            "at eC = 0.05 and 1.</p><img src='assets/bins.png'>",
+            "at eC = 0.05 and 1.</p>", *figures,
             bin_table(bins, ids, labels, ref),
             "<details><summary>Every per-output metric (task_metrics and raw_losses, mean over seeds)</summary>",
             flat_table(sc, ids, labels), "</details>",

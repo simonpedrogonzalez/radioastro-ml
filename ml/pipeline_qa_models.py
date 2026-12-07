@@ -80,7 +80,8 @@ def collect(runs):
     rows = []
     for run in runs:
         run = Path(run).resolve()
-        source = Path(json.loads((run / "plan.json").read_text())["source_run"])
+        from scripts.vla_pipeline_qa import case_runs
+        source_of = case_runs(json.loads((run / "plan.json").read_text()))
         for config in load(run):
             for c in config["cases"]:
                 row = dict(run=config["run"], run_id=config["run_id"], config=config["config"], recipe=config["recipe"], case=c["case"],
@@ -92,7 +93,7 @@ def collect(runs):
                     row["missing"] = f"no result record ({c['application']})"
                 else:
                     ev = json.loads(path.read_text()).get("evaluation", {})
-                    names, x, src, why = after_features(source, c["case"], ev)
+                    names, x, src, why = after_features(source_of[c["case"]], c["case"], ev)
                     row.update(names=names, X=x, after_source=src, missing=why)
                 rows.append(row)
     return rows
