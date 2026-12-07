@@ -11,8 +11,10 @@ alias). The study lives in <output>/optuna.journal; rerunning continues it until
 
 Confirmation (<output>/confirm, fresh seeds confirm_seeds): FULL (fixed + every candidate), SCREENED (FULL − dropped),
 the Pareto points with the lowest eC, the lowest J and the balanced point (smallest min-max-scaled distance to the
-front's ideal corner) (<= confirm_top distinct), B (all22) and the config's matched baselines (e.g. INC, S, AP,
-AP+E0+F). Starting trials also include each baseline's projection onto the search units. The study's identity (data,
+front's ideal corner), then spread points (farthest from the picks so far; front first, then the next Pareto layer)
+up to confirm_top distinct subsets, B (all22) and the config's matched baselines (e.g. INC, S, AP,
+AP+E0+F). Starting trials also include each baseline's projection onto the search units, and each optuna.starts entry
+({"baseline": name, "remove": [units]}: that baseline minus those units; queued only, not confirmed). The study's identity (data,
 feature definitions, seeds, screen decisions, settings, starts) is stored in the journal and checked on resume.
 Verdict per lead metric by fft_ablation_report.recommend with FULL as incumbent and B + the baselines as references:
 a set is used if it is better than FULL (and B) on that metric with the other worsening at most the margin; otherwise
@@ -74,21 +76,35 @@ def scaled_distance(front):
     return np.hypot(norm(ec), norm(J))
 
 
-def picks(front, k):
+def picks(front, k, second=()):
     """Pareto points: lowest eC, lowest J, the balanced point (smallest scaled distance to the ideal corner); distinct
-    subsets, <= k; ties -> fewer units, then trial number."""
+    subsets, <= k; ties -> fewer units, then trial number. Remaining slots (k > 3) are filled by spread: the front
+    point farthest (min-max-scaled eC, J over front + second) from every pick so far, then the same over `second`
+    (the next Pareto layer) once the front is used up."""
     if not front:
         return []
     ec, J, d = np.array([t["eC"] for t in front]), np.array([t["J"] for t in front]), scaled_distance(front)
     order = lambda v: min(range(len(front)), key=lambda i: (v[i], front[i]["n_units"], front[i]["number"]))
     out = []
+    new = lambda t: not any(set(o["units"]) == set(t["units"]) for o in out)
     for i, why in ((order(ec), "lowest eC"), (order(J), "lowest J"), (order(d), "balanced")):
         t = front[i]
-        hit = next((o for o in out if set(o["units"]) == set(t["units"])), None)
-        if hit:
-            hit["why"].append(why)
-        else:
+        if new(t):
             out.append(dict(t, why=[why]))
+        else:
+            next(o for o in out if set(o["units"]) == set(t["units"]))["why"].append(why)
+    pool = list(front) + list(second)
+    lo = np.array([min(t["eC"] for t in pool), min(t["J"] for t in pool)])
+    span = np.array([max(t["eC"] for t in pool), max(t["J"] for t in pool)]) - lo
+    span[span == 0] = 1
+    xy = lambda t: (np.array([t["eC"], t["J"]]) - lo) / span
+    for layer, why in ((front, "spread"), (second, "spread (2nd front)")):
+        while len(out) < k:
+            cand = [t for t in layer if new(t)]
+            if not cand:
+                break
+            gap = lambda t: min(np.hypot(*(xy(t) - xy(o))) for o in out)
+            out.append(dict(min(cand, key=lambda t: (-gap(t), t["n_units"], t["number"])), why=[why]))
     return out[:k]
 
 
@@ -152,8 +168,15 @@ def run(a):
         return cid, m
 
     baselines = fs.baselines(cfg, cat)
+    extra = {}                                            # optuna.starts: a baseline minus some units (start only)
+    for name, s in opt.get("starts", {}).items():
+        b = baselines.get(s["baseline"])
+        if b is None or not set(s["remove"]) <= set(b):
+            raise SystemExit(f"optuna start {name}: needs a config baseline containing every unit in 'remove'")
+        extra[name] = [u for u in b if u not in s["remove"]]
     starts = [{u: True for u in search}, {u: bool(boruta["kept"].get(u, True)) for u in search},
-              {u: False for u in search}] + [{u: u in b for u in search} for b in baselines.values()]
+              {u: False for u in search}] + [{u: u in b for u in search}
+                                             for b in [*baselines.values(), *extra.values()]]
     identity = dict(provenance=prov, catalogue=fc.catalogue_hash(cat), trial_seed=cfg["trial_seed"],
                     fixed=cat.fixed, forced=scr["forced"], search=search, startup=opt.get("startup", 10),
                     starts=starts, objectives=["eC_rmse", "J"])
@@ -190,7 +213,7 @@ def run(a):
     if not trials:
         raise SystemExit("No complete trial (run without --report-only)")
     front = pareto(trials)
-    chosen = picks(front, opt["confirm_top"])
+    chosen = picks(front, opt["confirm_top"], pareto([t for t in trials if t["number"] not in {f["number"] for f in front}]))
     # ---- confirmation with fresh seeds
     _, _, _, conf = fs.setup(a.config, out / "confirm", a.jobs, seeds=cfg["confirm_seeds"], fit=not a.report_only)
     sets = [("FULL", cat.fixed + cat.candidates, "fixed + every candidate"),

@@ -218,7 +218,7 @@ queued first so the search starts from the known points.
 - Refit with **fresh seeds 45/46/47**, so neither the subset nor the seed favoured in the search is reused:
   - FULL;
   - the screened set;
-  - the ≤ `confirm_top` Pareto points (the best eC, the best J, and the point with the smallest sum of their ranks);
+  - the ≤ `confirm_top` Pareto points (the best eC, the best J, the balanced point, then spread points; §15, §19);
   - B.
 - The final recommendation reuses the existing guard (`fft_ablation_report.recommend`) on eC and J against FULL as
   incumbent:
@@ -554,3 +554,23 @@ improvement vs the report's reference and vs B (eC, eC < 0.1 / > 1, J), presence
 search units on; every trial in `trials_leaderboard.csv`). `ml.feature_compare` adds per-row scatter plots
 (`assets/scatter.png`): predicted vs true eC for each model, and per-row J and |eC error| of the best set against B,
 with the share of rows where the best set is lower. Existing reports gain these with `--report-only` (no fitting).
+
+## 19. Wider Optuna confirmation and ratio-removed starts (2026-12-07)
+
+Review of the synced Boruta / leave-one-out / screen reports (Optuna not yet run). Search unchanged: 37 search units,
+`radii:A` forced (removing it worsens eC by 31%), 300 trials, startup 20, trial seed 42. Units labelled harmful in the
+leave-one-out (removal from FULL helps) stay searchable: P and Cpeak are in AP+E0+F (best eC, 0.1144 vs FULL 0.1412)
+and C0 is in S (best eC < 0.1 RMSE). Boruta's 17 rejected columns still do not carry into Optuna (every unit kept).
+
+- **More finalists.** `picks()` keeps the lowest-eC, lowest-J and balanced Pareto points, then fills up to
+  `confirm_top` distinct subsets by spread: the front point farthest (eC, J min-max scaled over the front and the next
+  Pareto layer) from every pick so far, then the next Pareto layer once the front is used up (`why` = `spread` /
+  `spread (2nd front)`). Reduced config `confirm_top` 6: 13 confirmation sets (FULL, SCREENED, ≤ 6 picks, B, INC, S,
+  AP, AP+E0+F) × seeds 45–47.
+- **Extra starts.** `optuna.starts` = `{name: {"baseline": b, "remove": [units]}}`, queued with the other starts but
+  not confirmed. Reduced config: AP+E0+F and S without `all22/model.flux_over_restored_peak_per_beam` (its removal from
+  FULL: eC +7.3% better, interval [+0.4, +9.0]). The starts are part of the study identity: an existing
+  `optuna.journal` made before this change is refused; use a fresh `--output` (or move the old folder).
+
+Fresh seeds measure training variability only; the picks are still selected on the same validation sources, so the
+final choice needs the reserved test evaluation.

@@ -369,6 +369,19 @@ class OptunaParts(unittest.TestCase):
         self.assertEqual([x["why"] for x in fo.picks(front, 3)], [["lowest eC"], ["lowest J"], ["balanced"]])
         self.assertEqual(fo.picks(front, 3)[2]["number"], 1)
 
+    def test_spread_picks_fill_from_front_then_second_layer(self):
+        mk = lambda pts, n0: [dict(number=n0 + i, eC=e, J=j, units=[str(n0 + i)], n_units=1)
+                              for i, (e, j) in enumerate(pts)]
+        front = mk([(1, 5), (1.2, 3.8), (2, 2), (3.8, 1.2), (5, 1)], 0)
+        second = mk([(2.5, 2.5), (1.5, 5)], 10)
+        p = fo.picks(front, 6, second)
+        self.assertEqual([x["number"] for x in p[:3]], [0, 4, 2])         # anchors unchanged
+        self.assertEqual({x["number"] for x in p[3:5]}, {1, 3})            # rest of the front before layer 2
+        self.assertEqual(p[5]["why"], ["spread (2nd front)"])
+        self.assertEqual(len({frozenset(x["units"]) for x in p}), 6)
+        self.assertEqual(len(fo.picks(front, 9, second)), 7)               # capped by distinct subsets
+        self.assertEqual([x["number"] for x in fo.picks(front, 3, second)], [0, 4, 2])
+
     def test_journal_of_another_experiment_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = fo.study_for(Path(tmp) / "j.journal", 2, dict(forced=["M2"]))
