@@ -602,7 +602,11 @@ improves one objective with the other's interval bounded at +1%), not evidence t
       bin/run ml python -m ml.feature_compare --config config/feature_selection_reduced.json --source $C --best PICK1 --ref AP+E0+F
       bin/run ml python -m ml.feature_compare --config config/feature_selection_reduced.json --source $C --best PICK2 --ref INC
 
-  Run them after the continuation if PICK4–6 should be compared too (same pattern).
+  After the continuation PICK4 (trial 282, 99 inputs) had the lowest eC (.1042, J .936), so it is checked against the
+  current eC leader and the strongest hand-built set (each report goes to its own `compare-PICK4-vs-<ref>` folder):
+
+      bin/run ml python -m ml.feature_compare --config config/feature_selection_reduced.json --source $C --best PICK4 --ref PICK1
+      bin/run ml python -m ml.feature_compare --config config/feature_selection_reduced.json --source $C --best PICK4 --ref AP+E0+F
 
 - **Next, not implemented:** refine around the strongest confirmed combinations, keeping the objectives and search
   units. The picks are still selected on the validation sources; the final choice needs the reserved test.
