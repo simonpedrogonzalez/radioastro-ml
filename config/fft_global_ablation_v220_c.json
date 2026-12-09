@@ -1,0 +1,98 @@
+{
+  "plan": "docs/feature_selection_plan.md",
+  "note": "Reduced candidate list (docs/feature_selection_plan.md \u00a714-15): union of the chosen ablation groups = 188 features (all22 + 166). AP is split into radii:A (legacy rings + log10 s) and radii:P (PSF rings) so the selection can rebuild INC and S; matched baselines INC, S, AP, AP+E0+F are refitted on this dataset. P0 dropped. Train/val only.",
+  "data": {
+    "train": "runs/dataset-v2-220-train/manifest.json",
+    "val": "runs/dataset-v2-220-val/manifest.json"
+  },
+  "output": "ml/runs/fft-global-ablation-v220",
+  "tables": {
+    "image": "runs/feature-selection-v220/tables/{part}/image_{split}.npz",
+    "fft": "runs/feature-selection-v220/tables/{part}/fft_{split}.npz",
+    "peaks": "runs/feature-selection-v220/tables/{part}/peaks_{split}.npz",
+    "phase": "runs/feature-selection-v220/tables/{part}/phase_{split}.npz",
+    "polar": "runs/feature-selection-v220/tables/{part}/polar_{split}.npz",
+    "paper": "runs/feature-selection-v220/tables/{part}/paper_{split}.npz",
+    "energy": "runs/feature-selection-v220/tables/{part}/energy_{split}.npz",
+    "phasec": "runs/fft-global-ablation-v220/tables/{part}/phasec_{split}.npz"
+  },
+  "fixed": [],
+  "candidates": [
+    "all22",
+    "energy:E0",
+    "energy:E-tail",
+    "fft:C0",
+    "fft:R0",
+    "fft:Cpeak",
+    "fft:Cpatch",
+    "fft:Rscore",
+    "fft:Rscore+H",
+    "fft:Rpatchwin",
+    "fft:R-P10",
+    "fft:R-RI10",
+    "phase:Ramp",
+    "phase:M2",
+    "phase:M4",
+    "radii:A",
+    "radii:P",
+    "phase:C"
+  ],
+  "split_columns": [
+    "all22"
+  ],
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "trial_seed": 42,
+  "confirm_seeds": [
+    45,
+    46,
+    47
+  ],
+  "bootstrap": 1000,
+  "margin": 0.01,
+  "corr": 0.9,
+  "bins": 10,
+  "boruta": {
+    "perc": 75,
+    "alpha": 0.1,
+    "two_step": true,
+    "max_iter": 300,
+    "seed": 0
+  },
+  "screen_override": {},
+  "baselines": {
+    "INC": [
+      "all22",
+      "energy:E0",
+      "radii:A",
+      "fft:Cpeak",
+      "fft:Cpatch",
+      "fft:Rscore+H"
+    ],
+    "S": [
+      "all22",
+      "energy:E0",
+      "radii:A",
+      "fft:C0",
+      "fft:R0"
+    ],
+    "AP": [
+      "all22",
+      "radii:A",
+      "radii:P"
+    ],
+    "AP+E0+F": [
+      "all22",
+      "radii:A",
+      "radii:P",
+      "energy:E0",
+      "fft:Cpeak",
+      "fft:Cpatch",
+      "fft:Rscore+H"
+    ]
+  },
+  "_comment": "Week 14 TODO 1 C-channel extension: config/feature_selection_reduced.json + candidate phase:C (scripts/features/fourier_phase_c.py; table extract_fourier_phase_c). Used only by ml/fft_global_ablation.py."
+}

@@ -91,6 +91,9 @@ def unit_specs():
     for b, cols in fph.BLOCKS.items():
         specs[f"phase:{b}"] = dict(kind="fft", payload=list(cols), tables=("fft", "phase"),
                                    change=f"§12 residual {b} (fourier_phase.py)")
+    from scripts.features import fourier_phase_c as fpc
+    specs["phase:C"] = dict(kind="fft", payload=list(fpc.INPUTS), tables=("fft", "phasec"),
+                            change="Week 14 C-model amplitude shares + CM2/CM4 (fourier_phase_c.py)")
     for fam, key in (("radii", "radii"), ("harmonics", "harmonic")):
         doc = ra.load_family(ra.CONFIGS[fam])
         for c in doc["configs"]:
@@ -113,7 +116,8 @@ def unit_specs():
 # ---------------------------------------------------------------- tables
 
 EXTRACTORS = dict(image="extract", fft="extract_fourier_variants", peaks="extract_fourier_peaks",
-                  phase="extract_fourier_phase", polar="extract_polar_features", paper="extract_paper_profiles",
+                  phase="extract_fourier_phase", phasec="extract_fourier_phase_c", polar="extract_polar_features",
+                  paper="extract_paper_profiles",
                   energy="extract_energy_variants")
 ORDER = tuple(EXTRACTORS)
 
@@ -194,12 +198,13 @@ def load_tables(cfg, train, val, need, harmonics=True):
     SystemExit on a missing table or a failed gate. Returns ({table: {train, val, ...}}, {table: code/file hashes}).
     harmonics=False (no harmonic:/paper: unit selected): the polar harmonic sampling check does not gate, because it
     covers only radial_fourier columns; a failure is printed and recorded in the polar provenance."""
-    need = set(need) | ({"fft"} if need & {"peaks", "phase"} else set()) | ({"polar"} if "paper" in need else set())
+    need = set(need) | ({"fft"} if need & {"peaks", "phase", "phasec"} else set()) | ({"polar"} if "paper" in need else set())
     missing = [k for k in ORDER if k in need and not available(cfg, k)]
     if missing:
         raise SystemExit(f"Tables missing for the chosen units: {missing} (python -m ml.feature_catalogue --commands "
                          "prints the extraction commands)")
     loaders = dict(image=ife.load_table, fft=fa.load_fft_table, peaks=fa.peaks_table, phase=fa.phase_table,
+                   phasec=fa.phasec_table,
                    polar=ra.load_polar, paper=ra.load_paper, energy=ea.load_variants)
     T, code = {}, {}
     for k in ORDER:
@@ -216,6 +221,9 @@ def load_tables(cfg, train, val, need, harmonics=True):
     if "phase" in T:
         T["phase"]["checks"] = {s: fa.phase_table_checks(T["phase"][s]["X"], T["fft"][s], f"{s} phase tables")
                                 for s in ("train", "val")}
+    if "phasec" in T:
+        T["phasec"]["checks"] = {s: fa.phasec_table_checks(T["phasec"][s]["X"], T["fft"][s], f"{s} C phase tables")
+                                 for s in ("train", "val")}
     if "polar" in T:
         ra.check_prerequisites(T["polar"], sampling=harmonics)
         failed = {s: T["polar"][s]["info"]["sampling_check"].get("failed") for s in ("train", "val")
@@ -239,7 +247,7 @@ def commands(cfg):
     """Extraction commands for every table the config's units need, per split and dataset part."""
     specs = unit_specs()
     need = {t for u in list(cfg["fixed"]) + list(cfg["candidates"]) if u in specs for t in specs[u]["tables"]}
-    need |= ({"fft"} if need & {"peaks", "phase"} else set()) | ({"polar"} if "paper" in need else set())
+    need |= ({"fft"} if need & {"peaks", "phase", "phasec"} else set()) | ({"polar"} if "paper" in need else set())
     lines = []
     for k in ORDER:
         if k in need:
@@ -303,7 +311,7 @@ class Catalogue:
             if "fft" not in self.T:
                 raise ValueError("FFT units need the fft table")
             self._fb = fa.Builder(self.train, self.val, self.T["fft"], self.T.get("image"), self.T.get("peaks"),
-                                  self.T.get("phase"))
+                                  self.T.get("phase"), self.T.get("phasec"))
         return self._fb
 
     def rb(self):

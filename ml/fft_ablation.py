@@ -105,8 +105,10 @@ def load_fft_table(path, root, data, split):
 class Builder:
     """Input matrices of configurations: all22 + context blocks (energy/radial) + Fourier columns."""
 
-    def __init__(self, train, val, fft, image=None, peaks=None, phase=None):
+    def __init__(self, train, val, fft, image=None, peaks=None, phase=None, phasec=None):
         self.train, self.val, self.fft, self.image, self.peaks, self.phase = train, val, fft, image, peaks, phase
+        self.phasec = phasec
+        self.phccol = {n: j for j, n in enumerate(phasec["train"]["names"])} if phasec else {}
         self.control = np.asarray(train["mask"]) == 0
         self.col = {n: j for j, n in enumerate(fft["train"]["names"])}
         self.pcol = {n: j for j, n in enumerate(peaks["train"]["names"])} if peaks else {}
@@ -124,9 +126,18 @@ class Builder:
         """Variant columns (shares -> training-control z), '<share>@lin' = the same share on the linear scale
         (10**log share, then the same control z; §11.1), pk.* peak components (§11.2, used directly) and ph.* phase-table
         columns (§12: amplitude shares -> control z, moments directly)."""
-        from scripts.features import fourier_phase as fph
+        from scripts.features import fourier_phase as fph, fourier_phase_c as fpc
         names, tr, va = [], [], []
         for n in columns:
+            if n.startswith(fpc.PREFIX):                          # CLEAN-model phase table (Week 14 C extension)
+                if n not in fpc.INPUTS:
+                    raise ValueError(f"{n}: not a C phase-table model input")
+                j = self.phccol[n]
+                a, b = self.phasec["train"]["X"][:, j], self.phasec["val"]["X"][:, j]
+                if fpc.is_share(n):
+                    a, b, n = self.control_z(n, a, b)
+                names.append("fft." + n); tr.append(a); va.append(b)
+                continue
             if n.startswith("ph."):
                 if n not in fph.NAMES[:len(fph.AMP) + len(fph.MOMENTS)]:
                     raise ValueError(f"{n}: not a §12 model input")
@@ -423,6 +434,45 @@ def phase_table(path, root, data, split):
     if version != fph.FEATURE_VERSION:
         raise ValueError(f"{path}: feature version {version}, code is {fph.FEATURE_VERSION} (re-extract)")
     return t
+
+
+def phasec_table(path, root, data, split):
+    """One split's CLEAN-model phase table (scripts/features/fourier_phase_c.py) joined to data's rows."""
+    from scripts.features import fourier_phase_c as fpc
+    t = ife.load_table(path, root, data, split)
+    if t["names"] != list(fpc.NAMES):
+        raise ValueError(f"{path}: columns differ from scripts/features/fourier_phase_c.py NAMES (re-extract)")
+    with np.load(ife._resolve(path), allow_pickle=False) as z:
+        t["code_sha256"], version = str(z["code_sha256"]), int(z["feature_version"])
+    if version != fpc.FEATURE_VERSION:
+        raise ValueError(f"{path}: feature version {version}, code is {fpc.FEATURE_VERSION} (re-extract)")
+    return t
+
+
+def phasec_table_checks(X, fft_split, path="C phase table"):
+    """C table vs the variant table: amplitude-ranked power shares equal C.base.S.* (same cells, same ranking), zero
+    spectra agree, moments within [-1, 1]."""
+    from scripts.features import fourier_phase_c as fpc
+    col, vcol = {n: j for j, n in enumerate(fpc.NAMES)}, {n: j for j, n in enumerate(fft_split["names"])}
+    zero = X[:, col["ph.C.zero"]] == 1
+    worst = 0.
+    for cut, _, _ in fpc.CUTS:
+        mine, ref = X[:, col[f"ph.C.diag.P.{cut}"]], fft_split["X"][:, vcol[f"C.base.S.{cut}"]]
+        if not np.array_equal(np.isnan(mine), np.isnan(ref)):
+            raise ValueError(f"{path}: zero/missing spectra differ from the variant table's C.base.S.{cut}")
+        ok = ~np.isnan(ref)
+        d = float(np.max(np.abs(mine[ok] - ref[ok]))) if ok.any() else 0.
+        if d > 1e-9:
+            raise ValueError(f"{path}: amplitude-ranked power share {cut} differs from C.base.S by {d:g} (stale table?)")
+        worst = max(worst, d)
+    for n in fpc.INPUTS:
+        if not np.array_equal(np.isnan(X[:, col[n]]), zero):
+            raise ValueError(f"{path}: {n} missing where the spectrum is not zero, or vice versa")
+    m = X[:, [col[n] for n in fpc.MOMENTS]]
+    if np.nanmax(np.abs(m), initial=0) > 1 + 1e-12:
+        raise ValueError(f"{path}: a C phase moment lies outside [-1, 1]")
+    return dict(rows=len(X), zero_spectra=int(zero.sum()), max_power_share_diff_vs_C_base=worst,
+                nyquist_amp_frac_max=float(np.nanmax(X[:, col["ph.C.diag.nyquist_amp_frac"]], initial=0)))
 
 
 def load_phase(a, train, val, fft):
