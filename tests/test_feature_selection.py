@@ -355,6 +355,21 @@ class Recommendation(unittest.TestCase):
 
 
 class OptunaParts(unittest.TestCase):
+    def test_column_finalists_keep_highest_f1_even_outside_ec_j_front(self):
+        from ml.column_optuna import finalists
+        with tempfile.TemporaryDirectory() as tmp:
+            study = fo.study_for(Path(tmp) / "columns.journal")
+            values = [(1., 5., .82), (2., 2., .84), (5., 1., .81), (4., 4., .86)]
+            for i, (ec, loss, f1) in enumerate(values):
+                mask = {f"c{j}": i == j for j in range(len(values))}
+                study.enqueue_trial(mask)
+                t = study.ask()
+                for n in mask:
+                    t.suggest_categorical(n, [False, True])
+                t.set_user_attr("scores", dict(F1=f1))
+                study.tell(t, (ec, loss))
+            self.assertEqual(finalists(study, ("eC", "J")), [0, 2, 1, 3])
+
     def test_pareto_and_picks(self):
         t = [dict(number=i, eC=e, J=j, units=[str(i)], n_units=1)
              for i, (e, j) in enumerate([(1, 5), (2, 2), (5, 1), (3, 3), (2, 2)])]

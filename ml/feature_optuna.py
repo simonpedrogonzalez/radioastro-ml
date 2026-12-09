@@ -43,7 +43,7 @@ from scripts.preprocessing.schema import atomic_write_json
 TRIAL_ROWS = 30
 
 
-def study_for(path, n_startup=10, identity=None):
+def study_for(path, n_startup=10, identity=None, directions=("minimize", "minimize")):
     """The resumable study in `path`. identity (a JSON-able dict: data, feature definitions, seeds, screen decisions,
     search settings and starting points) is stored on creation and must match on every later load: a journal from a
     different experiment is refused instead of silently continued."""
@@ -54,7 +54,7 @@ def study_for(path, n_startup=10, identity=None):
     warnings.filterwarnings("ignore", category=optuna.exceptions.ExperimentalWarning)
     sampler = optuna.samplers.TPESampler(multivariate=True, group=True, seed=0, n_startup_trials=n_startup)
     study = optuna.create_study(storage=JournalStorage(JournalFileBackend(str(path))), study_name="feature-selection",
-                                directions=["minimize", "minimize"], sampler=sampler, load_if_exists=True)
+                                directions=directions, sampler=sampler, load_if_exists=True)
     if identity is not None:
         h = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         stored = study.user_attrs.get("identity")

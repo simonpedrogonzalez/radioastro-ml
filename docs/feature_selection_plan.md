@@ -617,3 +617,26 @@ the same matrix (an audit found six picks with five distinct matrices; the dupli
 dropped out of it. `fs.report(plot_groups=...)` draws one figure per group; Optuna draws "picks against FULL"
 (FULL + PICK1–6) and "references against FULL" (FULL, SCREENED, B, INC, S, AP, AP+E0+F). Other reports unchanged.
 If PICK1–3 of the finished study had shared a matrix, their numbering would now change; the audit found them distinct.
+
+## Individual-column Optuna search (v220)
+
+Run from the CHPC checkout with the existing v220 tables and v1 confirmation fits.
+
+    bin/submit ml-cpu python -m ml.column_optuna
+
+Each of the 188 distinct columns in reduced FULL has its own on/off switch. The search
+starts with PICK4, FULL, PICK4 without its six residual amplitude shares, and PICK4
+with each share removed individually. After those starting trials, all columns are free.
+The default objectives are validation eC RMSE and J, as in the grouped search.
+Use about nine hours for the single-seed search and allow roughly another hour for
+confirmation and reporting. Actual time and trial count depend on the node and subset sizes.
+
+Refit the finalists, including the highest mean presence F1 seen, and the three reference
+sets with seeds 45–47. The report gives the exact columns, F1, eC and J, and a separate
+table for the six single-share removals at seed 42. These comparisons use the same 33
+validation sources used to select the features.
+
+The job writes `ml/runs/column-optuna-v220/report.html`. Rerun the submit command
+after an interruption to resume. Once the report exists, run the sync command below.
+
+    bin/sync-reports ml/runs/column-optuna-v220
