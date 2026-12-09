@@ -9,7 +9,12 @@ evaluation (design doc, "Requested v5 evaluation setup", 2026-11-16) and writes:
   Table 1  one ungrouped row: Config (coverage, runtime) | Pipeline Result | Recovery | Image | Run;
   Table 2  the same columns for Improvement expected / No improvement expected (+ exception/unavailable accounting);
   Table 3  the same columns for the No improvement expected subgroups (Uncorrupted, Noise only, Cancelling, Small);
-  Cases    filters and one row per planned case and recipe (pending ones included).
+  Cases    filters and one row per planned case and recipe (pending ones included), with its flag counts.
+
+Given a B run with --target-autoflag on and one run of the same configuration with it off, the report leads with the
+paired on/off comparison (docs/vla_target_autoflag_v220_test.md): cases matched by manifest part and case id, every
+case accounted for, mean paired final-eC difference (on - off) with a 95% source-bootstrap interval, label changes,
+data removed, usable output lost/gained, per corruption group, and injected-antenna flag scoring for antenna errors.
 
 Every bar selects exactly its own cases (run, configuration, group/subgroup, dimension, category, blocked reason).
 Retained per-case evidence (all raw metrics, thresholds, reasons, version, legacy v3 labels as history) is written to
@@ -32,9 +37,9 @@ import numpy as np
 
 from scripts.vla_pipeline_qa import (ACCOUNTING_STATES, BLOCKED_REASONS, CRITERIA_VERSION, EPSILON_RMS, EPSILON_SNR,
                                      EXCEPTION, GROUPS, IMAGE, IMAGE_METRIC_VERSION, RECOVERY, RESULTS, SUBGROUPS,
-                                     TOL_CHANGE, TOL_REFERENCE, V5_VERSION, check_tolerance, describe, gain_mask,
-                                     image_label, image_measure, matched_reference, my_criteria, safe, v5_labels,
-                                     write_json)
+                                     TOL_CHANGE, TOL_REFERENCE, V5_VERSION, antenna_flag_split, check_tolerance,
+                                     describe, flag_counts, gain_mask, image_label, image_measure, matched_reference,
+                                     my_criteria, safe, target_autoflag, v5_labels, write_json)
 
 CORRUPTIONS = {0: "control", 1: "amp", 2: "phase", 4: "noise", 3: "amp+phase", 5: "amp+noise", 6: "phase+noise",
                7: "amp+phase+noise"}
@@ -77,7 +82,21 @@ def configuration(p, recipe):
     parts = ["B", f"{size} px" if size else "pipeline size", o.get("selfcal_masking", "auto")]
     if o.get("calonly_model_fix") is False:
         parts.append("calonly fix OFF")
+    if target_autoflag(o) == "on":
+        parts.append("autoflag on")
     return " · ".join(parts + [flags]), ("B", size or 10 ** 9, " ".join(parts[2:]), recipe)
+
+
+def input_identity(unit):
+    """What the regenerated input of a case was (from its unit record): case parameters, injected gain and, when the
+    run audited regeneration, the data hashes. None if the case has no unit record."""
+    if not unit:
+        return None
+    r = unit.get("regen") or {}
+    return dict(case=r.get("case"), gain_complex=r.get("gain_complex"), v_sha256=r.get("v_sha256"),
+                nominal_noise_sha256=r.get("nominal_noise_sha256"),
+                noise_delta_sha256=(r.get("paired_noise") or {}).get("noise_delta_sha256"),
+                verification=(r.get("verification") or {}).get("status"))
 
 
 def clean_image(root, case_dir):
@@ -146,10 +165,13 @@ def load(run, tol_change=TOL_CHANGE, tol_ref=TOL_REFERENCE):
             labels = v5_labels(mask, eC_of(cid), ref.get("eC"), result, cid in units, tol_change, tol_ref)
             if labels["group"] == "unavailable" and ref.get("status") == "unavailable":
                 labels["group_reason"] = ref.get("reason")
+            part = run_of.get(cid, Path(p["source_run"]))
             item = dict(case=cid, label=next(r["id"] for r in splan["rows"] if r["case"] == cid),
+                        part=str(part), source=splan["source"], antenna=params.get("antenna"),
+                        input=input_identity(units.get(cid)),
                         corruption=CORRUPTIONS[mask], mask=mask, d=damage_of.get(cid, {}).get("d"),
                         eC_archived=eC_of(cid), reference_id=ref.get("id"), reference_reason=ref.get("reason"),
-                        clean_before=clean_image(run_of.get(cid, Path(p["source_run"])), cid), masks=masks_of.get(splan["source"]),
+                        clean_before=clean_image(part, cid), masks=masks_of.get(splan["source"]),
                         id=f"{run}|{cid}|{recipe}", **labels)
             if result is None:
                 item.update(action="–", legacy=dict(category=labels["application"]),
@@ -159,8 +181,11 @@ def load(run, tol_change=TOL_CHANGE, tol_ref=TOL_REFERENCE):
                 ev = result.get("evaluation", {})
                 crit = my_criteria(result, mask & 3 != 0, ref)          # legacy v3: historical metadata only
                 reused = bool(ev.get("evaluation_reused"))
-                item.update(action=crit["action"], legacy=crit, seconds=result["recipe_record"].get("seconds"),
-                            evaluation_reused=reused,
+                rec = result["recipe_record"]
+                baselines = (rec.get("target_autoflag") or {}).get("baselines")
+                item.update(action=crit["action"], legacy=crit, seconds=rec.get("seconds"),
+                            evaluation_reused=reused, flags=flag_counts(rec) if result["experiment"] == "B" else None,
+                            autoflag_antenna=antenna_flag_split(baselines, params.get("antenna")) if mask & 3 else None,
                             clean_after=item["clean_before"] if reused else clean_image(run, f"{cid}/{safe(recipe)}"),
                             flux_before=(ev.get("before") or {}).get("flux_error"),
                             flux_after=(ev.get("after") or {}).get("flux_error"),
@@ -169,7 +194,10 @@ def load(run, tol_change=TOL_CHANGE, tol_ref=TOL_REFERENCE):
                             evidence=dict(recipe_record=result["recipe_record"], evaluation={
                                 k: v for k, v in ev.items() if k not in ("before", "after")}, reference=ref))
             cases.append(item)
+        off = dict(p, options=dict(p.get("options") or {}, target_autoflag="off"))
         rows.append(dict(run=run.name, run_id=str(run), tag=run.name, config=label, key=key, recipe=recipe, cases=cases, calls=calls,
+                         target_autoflag=target_autoflag(p.get("options")) if p["experiment"] == "B" else None,
+                         base_config=configuration(off, recipe)[0],
                          unit_times=unit_times, superseded=any(c.get("superseded") for c in cases)))
     return rows
 
@@ -180,7 +208,7 @@ V5_FIELDS = ("group", "subgroup", "group_reason", "D", "reference", "reference_i
              "rms_after", "mean_before", "mean_after", "peak_before", "peak_after", "snr_before", "snr_after", "r_rms",
              "r_snr", "off_pixels", "source_pixels", "off_beams", "units", "flux_before", "flux_after",
              "image_metric_version", "evaluation_reused", "progress_status", "progress_pct", "progress_required_pct",
-             "progress_small_D")
+             "progress_small_D", "flags", "autoflag_antenna", "part", "source", "antenna")
 
 
 def add_image_metrics(rows, cache, eps_rms=EPSILON_RMS, eps_snr=EPSILON_SNR):
@@ -567,6 +595,25 @@ def glossary(eps_rms, eps_snr):
             + "</table></div>")
 
 
+def flags_text(c):
+    """Case-table flag counts: already flagged, newly flagged by the target autoflagger (fraction of the samples
+    available at its start) and flagged afterward by hif_selfcal's applycal."""
+    fl = c.get("flags")
+    if not fl:
+        return "<small>–</small>"
+    out = []
+    if fl["target_autoflag"] == "on":
+        if fl["total"]:
+            out.append(f"already {fl['already_flagged']:.0f} / {fl['total']:.0f}")
+        out.append(f"autoflag +{fl['autoflag_new']:.0f} ({100 * fl['autoflag_new_fraction']:.2f}% of available)"
+                   if fl["autoflag_new"] is not None and fl["autoflag_new_fraction"] is not None
+                   else f"autoflag {fl['autoflag_status'] or 'not recorded'}")
+    else:
+        out.append("autoflag off")
+    out.append(f"self-cal +{fl['selfcal_new']:.0f}" if fl["selfcal_new"] is not None else f"self-cal {fl['selfcal_status']}")
+    return "<small>" + "<br>".join(out) + "</small>"
+
+
 def progress_text(c):
     """Numeric progress of the case table (and why there is none)."""
     if c.get("progress_status") == "applicable":
@@ -575,7 +622,238 @@ def progress_text(c):
     return "<small>n/a (D ≤ 0)</small>" if c.get("progress_status") == "not_applicable" else "<small>–</small>"
 
 
-def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, eps_snr=EPSILON_SNR):
+# ---------------------------------------------------------------- target autoflag: paired on/off comparison
+# docs/vla_target_autoflag_v220_test.md: cases matched by manifest part and case id; lead = mean paired difference in
+# final eC (on - off, lower is better) with a 95% interval from resampling sources (cases kept together).
+
+PAIR_BOOTS = 10000
+PAIR_GROUPS = tuple(CORRUPTIONS[m] for m in (0, 1, 2, 4, 3, 5, 6, 7))     # clean control, then the seven groups
+PAIR_STATUS = dict(usable="usable pair (final eC in both runs)", lost="usable output lost (off only)",
+                   gained="usable output gained (on only)", neither="no usable output in either run",
+                   missing_off="not in the autoflag-off run", missing_on="not in the autoflag-on run",
+                   input_differs="input or pre-pipeline eC differs (excluded)")
+
+
+def autoflag_pairs(rows):
+    """(off row, on row) for every autoflag-on configuration with exactly one autoflag-off row of the same
+    configuration (apart from autoflagging) and recipe. Returns (pairs, notes on unpaired on rows)."""
+    pairs, notes = [], []
+    for on in (r for r in rows if r.get("target_autoflag") == "on"):
+        offs = [r for r in rows if r.get("target_autoflag") == "off" and r.get("base_config") == on["base_config"]
+                and r["recipe"] == on["recipe"]]
+        if len(offs) == 1:
+            pairs.append((offs[0], on))
+        else:
+            notes.append(f"{on['run']} · {on['config']}: {len(offs)} autoflag-off runs of the same configuration "
+                         "(need exactly one), not paired")
+    return pairs, notes
+
+
+def source_mean(values, sources, boots=PAIR_BOOTS, seed=0):
+    """Mean of values with a 95% interval from resampling their sources with replacement (cases kept together)."""
+    v, s = np.asarray(values, float), np.asarray(sources).astype(str)
+    if not v.size:
+        return dict(n=0, sources=0, mean=None, lo=None, hi=None)
+    names, idx = np.unique(s, return_inverse=True)
+    total, count = np.bincount(idx, v, len(names)), np.bincount(idx, minlength=len(names))
+    draws = np.random.default_rng(seed).multinomial(len(names), np.full(len(names), 1 / len(names)), size=boots)
+    means = (draws @ total) / (draws @ count)
+    lo, hi = np.percentile(means, [2.5, 97.5])
+    return dict(n=int(v.size), sources=len(names), mean=float(v.mean()), lo=float(lo), hi=float(hi), boots=boots)
+
+
+def input_check(a, b):
+    """Same regenerated input in both runs: case parameters and gain always, data hashes where both runs audited."""
+    if a is None or b is None:
+        return dict(status="unknown", reason="no unit record in " + ("both runs" if a is None and b is None else
+                                                                      "the off run" if a is None else "the on run"))
+    hashes = ("v_sha256", "nominal_noise_sha256", "noise_delta_sha256")
+    diff = [k for k in ("case", "gain_complex") if a.get(k) != b.get(k)]
+    diff += [k for k in hashes if a.get(k) and b.get(k) and a[k] != b[k]]
+    compared = [k for k in hashes if a.get(k) and b.get(k)]
+    return dict(status="differs" if diff else "same", differs=diff, hashes_compared=compared)
+
+
+def usable(c):
+    return finite(c.get("eC_after"))
+
+
+def pair_records(off_row, on_row):
+    """One record per case of either run, keyed by (manifest part, case id), with its accounting status."""
+    off = {(c["part"], c["case"]): c for c in off_row["cases"]}
+    on = {(c["part"], c["case"]): c for c in on_row["cases"]}
+    out = []
+    for key in sorted(set(off) | set(on)):
+        a, b = off.get(key), on.get(key)
+        c = a or b
+        rec = dict(part=key[0], case=key[1], label=c["label"], source=c["source"], corruption=c["corruption"],
+                   mask=c["mask"], antenna=c.get("antenna"), eC_archived=c.get("eC_archived"))
+        if a is None or b is None:
+            out.append(dict(rec, status="missing_off" if a is None else "missing_on",
+                            on_link=(b or {}).get("evidence_file"), off_link=(a or {}).get("evidence_file")))
+            continue
+        check = input_check(a.get("input"), b.get("input"))
+        pre = [x for x in ("eC_archived", "eC_before") if a.get(x) != b.get(x)
+               and (x == "eC_archived" or (finite(a.get(x)) and finite(b.get(x))))]
+        rec.update(input=check, pre_eC_differs=pre, off_link=a.get("evidence_file"), on_link=b.get("evidence_file"),
+                   after_off=a.get("eC_after"), after_on=b.get("eC_after"),
+                   recovery_off=a["recovery"], recovery_on=b["recovery"], result_off=a["result"], result_on=b["result"],
+                   application_off=a["application"], application_on=b["application"],
+                   flags_off=a.get("flags"), flags_on=b.get("flags"), antenna_split=b.get("autoflag_antenna"),
+                   reason_off=None if usable(a) else a.get("recovery_reason"),
+                   reason_on=None if usable(b) else b.get("recovery_reason"))
+        if check["status"] == "differs" or pre:
+            status = "input_differs"
+        else:
+            status = {(True, True): "usable", (True, False): "lost", (False, True): "gained",
+                      (False, False): "neither"}[(usable(a), usable(b))]
+        if status == "usable":
+            rec["diff"] = b["eC_after"] - a["eC_after"]
+        out.append(dict(rec, status=status))
+    return out
+
+
+def pair_stats(records, boots=PAIR_BOOTS):
+    """Summary of a set of pair records: accounting, mean paired final-eC difference (source bootstrap), label
+    changes, data removed by the autoflagger and self-calibration, output lost/gained, antenna-error flag scoring."""
+    accounting = {k: sum(r["status"] == k for r in records) for k in PAIR_STATUS}
+    if sum(accounting.values()) != len(records):
+        raise ValueError("paired accounting does not cover every case")
+    use = [r for r in records if r["status"] == "usable"]
+    both = [r for r in records if "recovery_off" in r and r["status"] != "input_differs"]
+    out = dict(cases=len(records), accounting=accounting,
+               diff=source_mean([r["diff"] for r in use], [r["source"] for r in use], boots),
+               diff_median=float(np.median([r["diff"] for r in use])) if use else None,
+               better=sum(r["diff"] < 0 for r in use), worse=sum(r["diff"] > 0 for r in use),
+               compared_labels=len(both),
+               recovery_changed=sum(r["recovery_off"] != r["recovery_on"] for r in both),
+               result_changed=sum(r["result_off"] != r["result_on"] for r in both),
+               recovery_transitions=dict(Counter(f"{r['recovery_off']} → {r['recovery_on']}" for r in both
+                                                 if r["recovery_off"] != r["recovery_on"])),
+               result_transitions=dict(Counter(f"{r['result_off']} → {r['result_on']}" for r in both
+                                               if r["result_off"] != r["result_on"])))
+    fl = [r["flags_on"] for r in both if (r.get("flags_on") or {}).get("autoflag_new") is not None
+          and r["flags_on"].get("available")]
+    out["autoflag"] = dict(cases=len(fl), available=sum(f["available"] for f in fl),
+                           newly_flagged=sum(f["autoflag_new"] for f in fl),
+                           fraction=(sum(f["autoflag_new"] for f in fl) / sum(f["available"] for f in fl)) if fl else None,
+                           median_case_fraction=float(np.median([f["autoflag_new_fraction"] for f in fl])) if fl else None,
+                           cases_with_new_flags=sum(f["autoflag_new"] > 0 for f in fl),
+                           not_recorded=len(both) - len(fl))
+    for side in ("off", "on"):
+        sc = [r[f"flags_{side}"] for r in both if (r.get(f"flags_{side}") or {}).get("selfcal_new") is not None]
+        out[f"selfcal_{side}"] = dict(cases=len(sc), newly_flagged=sum(f["selfcal_new"] for f in sc),
+                                      total=sum(f["selfcal_total"] or 0 for f in sc),
+                                      cases_with_new_flags=sum(f["selfcal_new"] > 0 for f in sc))
+    ant = [r for r in both if r.get("antenna_split") and r["antenna_split"]["touching"]["available"]
+           and r["antenna_split"]["other"]["available"]]
+    pooled = lambda k, what: sum(r["antenna_split"][k][what] for r in ant)
+    out["antenna"] = dict(
+        cases=len(ant),
+        touching=pooled("touching", "newly_flagged") / pooled("touching", "available") if ant else None,
+        other=pooled("other", "newly_flagged") / pooled("other", "available") if ant else None,
+        diff=source_mean([r["antenna_split"]["touching"]["fraction"] - r["antenna_split"]["other"]["fraction"]
+                          for r in ant], [r["source"] for r in ant], boots),
+        touching_higher=sum(r["antenna_split"]["touching"]["fraction"] > r["antenna_split"]["other"]["fraction"]
+                            for r in ant))
+    return out
+
+
+def autoflag_comparison(rows, boots=PAIR_BOOTS):
+    """Every on/off pair of configurations: all case records, overall and per-corruption statistics."""
+    pairs, notes = autoflag_pairs(rows)
+    out = []
+    for off_row, on_row in pairs:
+        records = pair_records(off_row, on_row)
+        out.append(dict(off_run=off_row["run_id"], on_run=on_row["run_id"], config=on_row["base_config"],
+                        recipe=on_row["recipe"], overall=pair_stats(records, boots),
+                        groups={g: pair_stats([r for r in records if r["corruption"] == g], boots) for g in PAIR_GROUPS},
+                        records=records))
+    return dict(pairs=out, notes=notes) if out or notes else None
+
+
+def autoflag_html(cmp):
+    """On/off section leading the comparison report."""
+    esc, pct = htmllib.escape, lambda x, d=2: "–" if x is None else f"{100 * x:.{d}f}%"
+    g = lambda x, d=4: "–" if x is None else f"{x:+.{d}f}"
+    ci = lambda m: (f"{g(m['mean'])} [{g(m['lo'])}, {g(m['hi'])}]" if m["n"] else "–")
+    out = ["<h2>Target autoflagging: on versus off (paired)</h2>"]
+    for note in cmp["notes"]:
+        out.append(f"<p><b>Not paired:</b> {esc(note)}</p>")
+    for pr in cmp["pairs"]:
+        o = pr["overall"]
+        d = o["diff"]
+        if d["n"]:
+            verdict = ("lower (better) with autoflagging" if d["hi"] < 0 else "higher (worse) with autoflagging"
+                       if d["lo"] > 0 else "no clear difference")
+            lead = (f"Mean paired difference in final eC (on − off, lower is better): <b>{g(d['mean'])}</b>, 95% interval "
+                    f"[{g(d['lo'])}, {g(d['hi'])}] from {d['boots']:,} resamples of the {d['sources']} sources (cases of "
+                    f"a source kept together): <b>{verdict}</b>. <b>{d['n']}</b> usable pairs of {o['cases']} cases "
+                    f"(median difference {g(o['diff_median'])}; lower with autoflagging in {o['better']}, higher in "
+                    f"{o['worse']}).")
+        else:
+            lead = f"No usable pair among {o['cases']} cases."
+        af = o["autoflag"]
+        out.append(
+            f"<h3>{esc(pr['config'])}</h3><p><small>off: {esc(pr['off_run'])}<br>on: {esc(pr['on_run'])}</small></p>"
+            f"<p>{lead}</p><p>Labels changed between the runs (cases present in both with the same input, {o['compared_labels']}): "
+            f"Recovery {o['recovery_changed']}, Pipeline Result {o['result_changed']}. Autoflagging removed "
+            f"{pct(af['fraction'])} of the samples available at its start ({af['newly_flagged']:.0f} of "
+            f"{af['available']:.0f}; median per case {pct(af['median_case_fraction'])}; {af['cases_with_new_flags']} of "
+            f"{af['cases']} cases with new flags; {af['not_recorded']} without counts). Self-calibration then flagged "
+            f"{o['selfcal_on']['newly_flagged']:.0f} samples with autoflagging on and {o['selfcal_off']['newly_flagged']:.0f} "
+            f"off. Usable output lost {o['accounting']['lost']}, gained {o['accounting']['gained']}.</p>")
+        out.append("<p><small>Accounting of every case:</small></p><table><tr><th>Status</th><th>Cases</th></tr>"
+                   + "".join(f"<tr><td>{esc(PAIR_STATUS[k])}</td><td class=n>{n}</td></tr>"
+                             for k, n in o["accounting"].items())
+                   + f"<tr><th>total</th><th class=n>{o['cases']}</th></tr></table>")
+        trans = lambda t: "; ".join(f"{esc(k)} {n}" for k, n in sorted(t.items(), key=lambda x: -x[1])) or "none"
+        out.append(f"<p><small>Recovery changes: {trans(o['recovery_transitions'])}.<br>Pipeline Result changes: "
+                   f"{trans(o['result_transitions'])}.</small></p>")
+        head = ("<tr><th>Group</th><th>Cases</th><th>Usable pairs</th><th>Δ final eC (on − off) [95%]</th>"
+                "<th>Recovery changed</th><th>Pipeline Result changed</th><th>Autoflag removed</th>"
+                "<th>Self-cal flags off / on</th><th>Output lost / gained</th><th>Antenna error: new flags on "
+                "injected-antenna baselines vs others</th></tr>")
+        body = []
+        for grp, st in [("all", o)] + list(pr["groups"].items()):
+            a = st["antenna"]
+            ad = a["diff"]
+            ant = (f"{pct(a['touching'], 3)} vs {pct(a['other'], 3)} ({a['cases']} cases; mean per-case difference "
+                   f"{100 * ad['mean']:+.3f} pp [{100 * ad['lo']:+.3f}, {100 * ad['hi']:+.3f}]; higher on the injected "
+                   f"antenna in {a['touching_higher']})" if a["cases"] else "–")
+            body.append(f"<tr><td>{esc(name(grp) if grp != 'all' else 'All cases')}</td><td class=n>{st['cases']}</td>"
+                        f"<td class=n>{st['diff']['n']}</td><td class=n>{ci(st['diff'])}</td>"
+                        f"<td class=n>{st['recovery_changed']} / {st['compared_labels']}</td>"
+                        f"<td class=n>{st['result_changed']} / {st['compared_labels']}</td>"
+                        f"<td class=n>{pct(st['autoflag']['fraction'])}</td>"
+                        f"<td class=n>{st['selfcal_off']['newly_flagged']:.0f} / {st['selfcal_on']['newly_flagged']:.0f}</td>"
+                        f"<td class=n>{st['accounting']['lost']} / {st['accounting']['gained']}</td><td>{ant}</td></tr>")
+        out.append("<p><small>By clean control and the seven corruption groups. Intervals: per group, its sources "
+                   "resampled. Antenna-error rows: newly flagged fraction (pooled samples) on cross-correlation "
+                   "baselines touching the injected antenna versus all other baselines; the injection record is used "
+                   "only to score the flags afterwards.</small></p><div class=scroll><table>" + head + "".join(body)
+                   + "</table></div>")
+        link = lambda p, t: f"<a href='{esc(p)}'>{t}</a>" if p else "–"
+        cells = []
+        for r in pr["records"]:
+            fl = r.get("flags_on") or {}
+            cells.append(f"<tr><td>{esc(Path(r['part']).name)}</td><td>{esc(r['label'])}<br><small>{esc(r['case'])}"
+                         f"</small></td><td>{esc(r['corruption'])}</td><td>{esc(PAIR_STATUS[r['status']])}</td>"
+                         f"<td class=n>{g(r.get('after_off'))}</td><td class=n>{g(r.get('after_on'))}</td>"
+                         f"<td class=n>{g(r.get('diff'))}</td>"
+                         f"<td>{esc(name(r.get('recovery_off', '–')))} → {esc(name(r.get('recovery_on', '–')))}</td>"
+                         f"<td>{esc(name(r.get('result_off', '–')))} → {esc(name(r.get('result_on', '–')))}</td>"
+                         f"<td class=n>{pct(fl.get('autoflag_new_fraction'))}</td>"
+                         f"<td>{link(r.get('off_link'), 'off')} · {link(r.get('on_link'), 'on')}</td></tr>")
+        out.append(f"<details><summary>Every case ({len(pr['records'])}), with links to both case records</summary>"
+                   "<div class=scroll><table><tr><th>Part</th><th>Case</th><th>Corruption</th><th>Status</th>"
+                   "<th>final eC off</th><th>final eC on</th><th>Δ</th><th>Recovery off → on</th>"
+                   "<th>Pipeline Result off → on</th><th>Autoflag removed</th><th>Case records</th></tr>"
+                   + "".join(cells) + "</table></div></details>")
+    return "".join(out)
+
+
+def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, eps_snr=EPSILON_SNR, paired=None):
     f = lambda x, d=3: "–" if x is None else f"{x:.{d}f}"
     esc = htmllib.escape
     out = ["<!doctype html><meta charset=utf-8><title>VLA pipeline QA report</title><style>body{font-family:"
@@ -591,7 +869,7 @@ def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, e
            f"<h1>VLA pipeline QA report</h1><p>{len(runs)} run(s): {', '.join(esc(r.name) for r in runs)}. "
            f"Labels: {V5_VERSION}. Target self-calibration on simulated residual corruptions, not the full "
            "calibrator-transfer VLA pipeline. Legacy v3 My Criteria labels are kept only in the exported evidence.</p>",
-           glossary(eps_rms, eps_snr)]
+           autoflag_html(paired) if paired else "", glossary(eps_rms, eps_snr)]
     if any(s["superseded"] for s in summaries):
         out.append("<p><b>Grey rows</b>: B flagging_off without the calonly model-write fix (superseded, reference "
                    "only).</p>")
@@ -688,7 +966,7 @@ def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, e
                "r_SNR = (SNR after − before) / before: positive = better.</small></p>"
                "<div class=scroll><table id=cases><tr><th>Configuration</th><th>Source / case</th><th>Corruption</th>"
                "<th>Group</th><th>Pipeline Result</th><th>Recovery</th><th>Recovery progress (%)</th><th>Image</th>"
-               "<th>Run</th>"
+               "<th>Run</th><th>Flags (samples)</th>"
                "<th>eC before → after</th><th>Reference eC / D / remaining</th><th>CLEAN before</th><th>CLEAN after</th>"
                "<th>RMS before → after</th><th>SNR before → after</th><th>Flux error</th><th>Recipe runtime (min)</th>"
                "<th>Description</th></tr>")
@@ -718,7 +996,7 @@ def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, e
                 f"<td>{esc(c['label'])}<br><small>{c['case']}</small></td><td>{corruption_cell(c)}</td>"
                 f"<td>{group}</td><td>{badge(c['result'])}</td><td>{badge(c['recovery'])}{rec_note}</td>"
                 f"<td class=n>{progress_text(c)}</td>"
-                f"<td>{badge(c.get('image'))}{image_note}</td><td>{run_cell}</td>"
+                f"<td>{badge(c.get('image'))}{image_note}</td><td>{run_cell}</td><td class=n>{flags_text(c)}</td>"
                 f"<td class=n>{f(c.get('eC_before'))} → {f(c.get('eC_after'))}<br>change {f(c.get('change'))}</td>"
                 f"<td class=n>{f(c.get('reference'))}<br>D {f(D, 4)}<br>remaining {f(c.get('remaining'))}"
                 f"<br><small>{esc(c.get('reference_id') or c.get('reference_reason') or '–')}</small></td>"
@@ -747,7 +1025,7 @@ def write_report(output, summaries, rows, runs, filename, eps_rms=EPSILON_RMS, e
 
 
 def build(runs, output, filename="comparison.html", eps_rms=EPSILON_RMS, eps_snr=EPSILON_SNR,
-          tol_change=TOL_CHANGE, tol_ref=TOL_REFERENCE):
+          tol_change=TOL_CHANGE, tol_ref=TOL_REFERENCE, boots=PAIR_BOOTS):
     eps_rms, eps_snr = check_tolerance("epsilon_rms", eps_rms), check_tolerance("epsilon_snr", eps_snr)
     tol_change, tol_ref = check_tolerance("tol_change", tol_change), check_tolerance("tol_ref", tol_ref)
     rows = [row for run in runs for row in load(run, tol_change, tol_ref)]
@@ -796,12 +1074,13 @@ def build(runs, output, filename="comparison.html", eps_rms=EPSILON_RMS, eps_snr
             c["before_png"], c["after_png"] = f"{stem}__before.png", f"{stem}__after.png"
     print(f"IMAGES rendered {rendered}, reused {reused}")
     summaries = [summarize(r) for r in rows]
-    write_json(output / filename.replace(".html", ".json"), dict(
+    paired = autoflag_comparison(rows, boots)
+    write_json(output / filename.replace(".html", ".json"), dict(paired_target_autoflag=paired,
         v5_version=V5_VERSION, thresholds=thresholds, image_metric_version=IMAGE_METRIC_VERSION,
         legacy_criteria_version=CRITERIA_VERSION, runs=[str(r.resolve()) for r in runs], summaries=summaries,
         cases={f"{r['run_id']} | {r['config']}": [{k: v for k, v in c.items() if k != "notes"} for c in r["cases"]]
                for r in rows}))
-    write_report(output, summaries, rows, runs, filename, eps_rms, eps_snr)
+    write_report(output, summaries, rows, runs, filename, eps_rms, eps_snr, paired)
     print("REPORT", (output / filename).resolve())
 
 

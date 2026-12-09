@@ -650,5 +650,165 @@ class ManifestPlanTests(unittest.TestCase):
                 q.plan(root / "bad", manifest, "A", None, "S1-c1,S2-extra", "none", None, None)
 
 
+class TargetAutoflagTests(unittest.TestCase):
+    """--target-autoflag (docs/vla_target_autoflag_v220_test.md): plan switch, fixed flagdata sequence, counts, decision."""
+
+    def source(self, root):
+        return ManifestPlanTests().part(root, "src", "S1", 1, [("S1-c0", 0), ("S1-c1", 1)])
+
+    def test_plan_switch_default_resume_and_refusals(self):
+        import json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = self.source(root)
+            rec = ["B:phase_amp:flagging_on"]
+            q.plan(root / "off", src, "B", rec, "all", "none", None, None)
+            p = json.loads((root / "off" / "plan.json").read_text())
+            self.assertEqual(p["options"]["target_autoflag"], "off")
+            self.assertNotIn("autoflag", p["variant"])               # labels of off runs unchanged
+            del p["options"]["target_autoflag"]                     # a plan written before the option existed
+            (root / "off" / "plan.json").write_text(json.dumps(p))
+            q.plan(root / "off", src, "B", rec, "all", "none", None, None)        # resumes as off, not rewritten
+            self.assertNotIn("target_autoflag", json.loads((root / "off" / "plan.json").read_text())["options"])
+            with self.assertRaises(ValueError):                    # switching on in an existing output
+                q.plan(root / "off", src, "B", rec, "all", "none", None, None, target_autoflag="on")
+            q.plan(root / "on", src, "B", rec, "all", "none", None, None, target_autoflag="on")
+            p = json.loads((root / "on" / "plan.json").read_text())
+            self.assertEqual(p["options"]["target_autoflag"], "on")
+            self.assertTrue(p["variant"].endswith(", target autoflag on"))
+            with self.assertRaises(ValueError):
+                q.plan(root / "a", src, "A", None, "all", "none", None, None, target_autoflag="on")
+            with self.assertRaises(ValueError):
+                q.plan(root / "x", src, "B", ["B:phase_amp:flagging_off"], "all", "none", None, None,
+                       target_autoflag="on")
+            with self.assertRaises(ValueError):
+                q.plan(root / "y", src, "B", rec, "all", "none", None, None, target_autoflag="yes")
+        self.assertEqual(q.target_autoflag({}), "off")
+        self.assertEqual(q.target_autoflag(None), "off")
+
+    def test_flagdata_sequence_follows_target_vla(self):
+        calls = q.autoflag_calls(["LL", "LR", "RL", "RR"], "LL,RR", 2.0, "0", "0,1")
+        self.assertEqual([c["name"] for c in calls],
+                         ["rflag ABS_RL", "rflag ABS_LR", "rflag ABS_RR", "rflag ABS_LL",
+                          "tfcrop ABS_RL", "tfcrop ABS_LR", "tfcrop ABS_RR", "tfcrop ABS_LL", "final rflag"])
+        for c in calls:
+            self.assertEqual(c["args"]["datacolumn"], "data")     # observed data only
+            self.assertFalse(c["args"]["extendflags"])
+        rr = calls[2]["args"]
+        self.assertEqual((rr["timedevscale"], rr["freqdevscale"], rr["ntime"], rr["winsize"]), (4.5, 4.5, "scan", 3))
+        self.assertTrue(calls[0]["calculate"])
+        self.assertEqual((calls[0]["extend"]["growtime"], calls[0]["extend"]["growfreq"]), (100., 100.))
+        tf = calls[4]["args"]
+        self.assertEqual((tf["ntime"], tf["timecutoff"], tf["freqfit"], tf["flagdimension"]), (2.0, 3.0, "line", "freq"))
+        final = calls[-1]
+        self.assertEqual((final["args"]["correlation"], final["args"]["timedevscale"], final["args"]["savepars"],
+                          final["extend"], final["calculate"]), ("ABS_LL,RR", 4.0, True, None, False))
+        # parallel hands only: cross-hand passes skipped, as in the pipeline
+        names = [c["name"] for c in q.autoflag_calls(["LL", "RR"], "LL,RR", 2.0, "0", "0")]
+        self.assertEqual(names, ["rflag ABS_RR", "rflag ABS_LL", "tfcrop ABS_RR", "tfcrop ABS_LL", "final rflag"])
+
+    def test_counts_and_antenna_scoring(self):
+        before = {(0, 0): [0, 10], (0, 1): [2, 10], (0, 2): [0, 10], (1, 2): [0, 10]}
+        after = {(0, 0): [0, 10], (0, 1): [6, 10], (0, 2): [2, 10], (1, 2): [1, 10]}
+        b = q.baseline_table(before, after)
+        self.assertEqual([(x["available"], x["newly_flagged"]) for x in b], [(10, 0), (8, 4), (10, 2), (10, 1)])
+        split = q.antenna_flag_split(b, 0)                          # autocorrelation (0,0) excluded
+        self.assertEqual((split["touching"]["available"], split["touching"]["newly_flagged"]), (18, 6))
+        self.assertAlmostEqual(split["other"]["fraction"], .1)
+        self.assertIsNone(q.antenna_flag_split(b, None))
+        with self.assertRaises(ValueError):                         # flags removed
+            q.baseline_table(after, before)
+        af = q.flag_stage(q.AUTOFLAG_STAGE, [summary("before", 20.), summary("after", 30.)], "before", "after")
+        sc = dict(q.flag_stage("hif_selfcal applycal", [summary("b", 30.), summary("a", 33.)], "b", "a"))
+        fl = q.flag_counts(dict(flag_stages=[SKIPPED, af, sc]))
+        self.assertEqual((fl["already_flagged"], fl["available"], fl["autoflag_new"], fl["selfcal_new"]), (20, 80, 10, 3))
+        self.assertAlmostEqual(fl["autoflag_new_fraction"], 10 / 80)
+        off = q.flag_counts(dict(flag_stages=[SKIPPED]))
+        self.assertEqual((off["target_autoflag"], off["autoflag_new"], off["selfcal_status"]), ("off", None, "not run"))
+
+    def test_decision_rebuilds_when_autoflag_adds_flags(self):
+        af = dict(stage=q.AUTOFLAG_STAGE, status="added", added=5., all_flagged=False)
+        d = q.decide_b([], [], [af, dict(UNCHANGED)], True)          # no gain applied, flags changed
+        self.assertEqual(d["split"], (None, "DATA"))                  # evaluate the working copy with its flags
+        self.assertEqual(d["record"]["evaluation_decision"]["dirty_reference"], "rebuild")
+        unchanged = dict(af, status="unchanged", added=0.)
+        self.assertTrue(q.decide_b([], [], [unchanged, dict(UNCHANGED)], True)["record"]["evaluation_decision"]["reuse"])
+        full = q.flag_stage(q.AUTOFLAG_STAGE, [summary("before", 20.), summary("after", 100.)], "before", "after")
+        self.assertTrue(full["all_flagged"])
+        self.assertEqual(q.decide_b([], [], [full], True)["record"]["disposition"], "no_usable_output")
+
+
+def pair_case(part, cid, source, mask, after, recovery="improved", result="success", antenna=None, ec=.3,
+              autoflag=None, split=None):
+    flags = None if autoflag is None else dict(target_autoflag="on", available=100., autoflag_new=autoflag,
+                                               autoflag_new_fraction=autoflag / 100., selfcal_new=1., selfcal_total=100.)
+    from scripts.vla_pipeline_qa_compare import CORRUPTIONS
+    return dict(part=part, case=cid, label=cid, source=source, corruption=CORRUPTIONS[mask], mask=mask,
+                antenna=antenna, eC_archived=ec, eC_before=ec, eC_after=after, recovery=recovery, result=result,
+                application="applied", recovery_reason=None, input=dict(case={"id": cid}, gain_complex=None),
+                flags=flags or dict(target_autoflag="off", selfcal_new=0., selfcal_total=100.),
+                autoflag_antenna=split, evidence_file=f"descriptions/{cid}.json")
+
+
+class AutoflagPairTests(unittest.TestCase):
+    def rows(self):
+        split = dict(touching=dict(available=100, newly_flagged=10, fraction=.1),
+                     other=dict(available=100, newly_flagged=1, fraction=.01))
+        off = [pair_case("p1", "a", "S1", 1, .20), pair_case("p1", "b", "S1", 0, .10),
+               pair_case("p1", "c", "S2", 2, .30), pair_case("p2", "a", "S3", 3, None, recovery="unavailable",
+                                                              result="unavailable"),
+               pair_case("p2", "d", "S3", 4, .10), pair_case("p2", "e", "S3", 1, .4)]
+        on = [pair_case("p1", "a", "S1", 1, .15, autoflag=5., antenna=2, split=split),
+              pair_case("p1", "b", "S1", 0, .10, recovery="similar", autoflag=0.),
+              pair_case("p1", "c", "S2", 2, None, recovery="unavailable", result="unavailable", autoflag=100.),
+              pair_case("p2", "a", "S3", 3, .2, autoflag=1.),          # same case id, other part: its own pair
+              pair_case("p2", "d", "S3", 4, .1, ec=.31, autoflag=0.),  # pre-pipeline eC differs
+              pair_case("p2", "f", "S3", 0, .1, autoflag=0.)]          # only in the on run
+        base = "B · 256 px · center · flags on"
+        return [dict(run="off", run_id="/r/off", config=base, base_config=base, recipe="B:phase_amp:flagging_on",
+                     target_autoflag="off", cases=off),
+                dict(run="on", run_id="/r/on", config=base + " · autoflag on", base_config=base,
+                     recipe="B:phase_amp:flagging_on", target_autoflag="on", cases=on)]
+
+    def test_pairs_account_for_every_case(self):
+        from scripts import vla_pipeline_qa_compare as cmp
+        res = cmp.autoflag_comparison(self.rows(), boots=200)
+        self.assertEqual(res["notes"], [])
+        pr = res["pairs"][0]
+        o = pr["overall"]
+        self.assertEqual(o["cases"], 7)                               # union of both runs, keyed by (part, case)
+        self.assertEqual(o["accounting"], dict(usable=2, lost=1, gained=1, neither=0, missing_off=1, missing_on=1,
+                                               input_differs=1))
+        by = {(r["part"], r["case"]): r for r in pr["records"]}
+        self.assertAlmostEqual(by[("p1", "a")]["diff"], -.05)
+        self.assertEqual((by[("p1", "a")]["off_link"], by[("p1", "a")]["on_link"]),
+                         ("descriptions/a.json", "descriptions/a.json"))
+        self.assertAlmostEqual(o["diff"]["mean"], -.025)
+        self.assertEqual(o["diff"]["sources"], 1)
+        self.assertEqual((o["recovery_changed"], o["result_changed"]), (3, 2))
+        self.assertEqual(o["autoflag"]["newly_flagged"], 106.)        # input-differs case excluded
+        self.assertEqual(o["antenna"]["cases"], 1)
+        self.assertAlmostEqual(o["antenna"]["touching"], .1)
+        self.assertEqual(list(pr["groups"])[0], "control")
+        self.assertEqual(sum(g["cases"] for g in pr["groups"].values()), o["cases"])
+        page = cmp.autoflag_html(res)
+        self.assertIn("2</b> usable pairs of 7 cases", page)
+        self.assertIn("href='descriptions/a.json'", page)
+
+    def test_source_bootstrap_and_unpaired_runs(self):
+        from scripts import vla_pipeline_qa_compare as cmp
+        m = cmp.source_mean([1., 1., 3.], ["a", "a", "b"], boots=2000)
+        self.assertAlmostEqual(m["mean"], 5 / 3)
+        self.assertTrue(1. <= m["lo"] <= m["mean"] <= m["hi"] <= 3.)
+        self.assertEqual(cmp.source_mean([], [])["n"], 0)
+        rows = self.rows()
+        rows[0]["base_config"] = "other"
+        res = cmp.autoflag_comparison(rows, boots=10)
+        self.assertEqual(res["pairs"], [])
+        self.assertEqual(len(res["notes"]), 1)
+        self.assertIsNone(cmp.autoflag_comparison([r for r in rows if r["target_autoflag"] == "off"]))
+
+
 if __name__ == "__main__":
     unittest.main()

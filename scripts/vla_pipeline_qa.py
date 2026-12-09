@@ -21,7 +21,8 @@ imaging (recipe flags/weights, fixed grid, beam, mask) -> dirty-only reference I
 recipe's flags/weights when they changed -> eC, eD, features and optional frozen-model predictions.
 B decides from hif_selfcal's application records and the pipeline flag summaries: no application and no
 added flags reuses the archived before metrics without imaging. B options: --selfcal-imsize N,
---selfcal-masking auto|center, --native-diagnostics. Work MSs are deleted after the case.
+--selfcal-masking auto|center, --native-diagnostics, --target-autoflag off|on (the pipeline's target-vla RFI flagging
+before hif_selfcal, docs/vla_target_autoflag_v220_test.md). Work MSs are deleted after the case.
 """
 from __future__ import annotations
 
@@ -62,6 +63,23 @@ B_SETTINGS = dict(maximsize=16384,
                   gain=dict(phase_amp=dict(amplitude_selfcal=True)),
                   flagging_off=dict(apply_cal_mode_default="calonly", flagtargetsdata=False),
                   flagging_on=dict(apply_cal_mode_default=None, flagtargetsdata=True))
+# Optional target autoflagging before hif_selfcal (docs/vla_target_autoflag_v220_test.md). Fixed before the test run:
+# the installed pipeline's hifv_checkflag(checkflagmode='target-vla') without cont.dat (pipeline 2025.1.0.36,
+# hifv/tasks/flagging/checkflag.py: _select_rfi_standard, do_rfi_flag, do_vla_targetflag), same flagdata calls in the
+# same order, adapted to this runner's target-only input.
+TARGET_AUTOFLAG = dict(
+    source="pipeline hifv_checkflag checkflagmode='target-vla', no cont.dat (checkflag.py, pipeline 2025.1.0.36)",
+    adaptation=("target-only adaptation: runs on the simulated target field after import and hifv_flagtargetsdata, "
+                "before hif_selfcal, not after calibrator-based calibration; datacolumn='data' (this runner keeps the "
+                "observed visibilities in DATA; there is no CORRECTED_DATA or MODEL_DATA); no cont.dat line-free path, "
+                "flag-version backup or weblog averaged MS. The flagger uses the observed data alone."),
+    datacolumn="data",
+    rflag=(("ABS_RL", 4.0), ("ABS_LR", 4.0), ("ABS_RR", 4.5), ("ABS_LL", 4.5)),   # timedevscale = freqdevscale
+    tfcrop=(("ABS_RL", 3.0), ("ABS_LR", 3.0), ("ABS_RR", 3.0), ("ABS_LL", 3.0)),  # timecutoff = freqcutoff
+    extend=dict(growtime=100., growfreq=100.),           # separate flagdata(mode='extend') after each rflag/tfcrop
+    final_rflag=dict(timedevscale=4.0, freqdevscale=4.0),  # do_vla_targetflag: ABS_<parallel hands>, single pass
+    rflag_thresholds="flagdata action='calculate', then the pipeline's RflagDevHeuristic(ms), then action='apply'")
+AUTOFLAG_STAGE = "target autoflag"
 FLAG_COLUMNS = ("FLAG", "FLAG_ROW")
 WEIGHT_COLUMNS = ("WEIGHT", "WEIGHT_SPECTRUM")          # what imaging uses. SIGMA* are recorded, not compared
 SIGMA_COLUMNS = ("SIGMA", "SIGMA_SPECTRUM")
@@ -156,7 +174,13 @@ def variant_label(options):
         return None
     size = options.get("selfcal_imsize")
     label = f"imsize={size or 'auto'}, masking={options.get('selfcal_masking', 'auto')}"
-    return label + ("" if options.get("calonly_model_fix", True) else ", calonly model fix OFF (unmodified pipeline)")
+    label += "" if options.get("calonly_model_fix", True) else ", calonly model fix OFF (unmodified pipeline)"
+    return label + (", target autoflag on" if target_autoflag(options) == "on" else "")
+
+
+def target_autoflag(options):
+    """The plan's --target-autoflag setting; plans written before the option existed are 'off'."""
+    return (options or {}).get("target_autoflag", "off")
 
 
 def manifest_parts(path):
@@ -184,7 +208,7 @@ def case_runs(p):
 
 def plan(output, source_run, experiment, recipes, cases, reproduce, model, model_names, verify_regeneration=False,
          native_diagnostics=False, selfcal_imsize=None, selfcal_masking="auto", calonly_model_fix=True, keep_work=False,
-         pipeline_weblog=False):
+         pipeline_weblog=False, target_autoflag="off"):
     output, source_run = output.resolve(), source_run.resolve()
     parts = manifest_parts(source_run) if source_run.is_file() else None
     run_of, selected, repro = {}, [], set()
@@ -212,9 +236,15 @@ def plan(output, source_run, experiment, recipes, cases, reproduce, model, model
                               or pipeline_weblog):
         raise ValueError("--native-diagnostics, --selfcal-imsize, --selfcal-masking, --no-calonly-model-fix and "
                          "--pipeline-weblog apply to experiment B only")
+    if target_autoflag not in ("off", "on"):
+        raise ValueError(f"--target-autoflag must be off or on, got {target_autoflag!r}")
+    if target_autoflag == "on" and experiment != "B":
+        raise ValueError("--target-autoflag on applies to experiment B only")
+    if target_autoflag == "on" and any(not parse(r)[2] for r in recipes):
+        raise ValueError("--target-autoflag on adds flags, so it cannot run with a flagging_off recipe")
     options = dict(native_diagnostics=bool(native_diagnostics), selfcal_imsize=check_imsize(selfcal_imsize),
                    selfcal_masking=selfcal_masking, calonly_model_fix=bool(calonly_model_fix),
-                   pipeline_weblog=bool(pipeline_weblog)) if experiment == "B" else {}
+                   pipeline_weblog=bool(pipeline_weblog), target_autoflag=target_autoflag) if experiment == "B" else {}
     options["keep_work"] = bool(keep_work)
     payload = dict(schema=2, design="docs/vla_pipeline_qa_experiment_draft.md", experiment=experiment,
                    verify_regeneration=bool(verify_regeneration), reproduce=reproduce, options=options,
@@ -229,11 +259,17 @@ def plan(output, source_run, experiment, recipes, cases, reproduce, model, model
         for u in payload["units"]:
             u["source_run"] = str(run_of[u["case"]])
     path = output / "plan.json"
-    if path.exists() and json.loads(path.read_text()) != json.loads(json.dumps(payload, default=str)):
-        raise ValueError("Plan changed; use a fresh output directory")
-    write_json(path, payload)
+    if path.exists():
+        old = json.loads(path.read_text())
+        if old.get("experiment") == "B":                 # plans from before --target-autoflag ran without it
+            old.setdefault("options", {}).setdefault("target_autoflag", "off")
+        if old != json.loads(json.dumps(payload, default=str)):
+            raise ValueError("Plan changed (including --target-autoflag); use a fresh output directory")
+    else:
+        write_json(path, payload)
     print("PLAN", experiment, len(selected), "cases" + (f" from {len(parts)} manifest parts" if parts else ""), "x", len(recipes), "recipes;", len(repro), "reproduction checks;",
-          "regeneration audit", "on" if verify_regeneration else "off", ";", variant_label(options) or "")
+          "regeneration audit", "on" if verify_regeneration else "off", "; target autoflag", target_autoflag, ";",
+          variant_label(options) or "")
 
 
 # ---------------------------------------------------------------- execute (ML orchestration)
@@ -292,6 +328,7 @@ def unit(output, case_id):
     output = output.resolve()
     p = json.loads((output / "plan.json").read_text())
     u = next(x for x in p["units"] if x["case"] == case_id)
+    autoflag = target_autoflag(p.get("options")) if p["experiment"] == "B" else None
     log = output / "logs" / f"unit_{case_id}"
     started, work = time.time(), output / "work" / case_id
 
@@ -315,7 +352,8 @@ def unit(output, case_id):
             experiment, gain, flagging = parse(recipe)
             write_json(output / "results" / f"{case_id}__{safe(recipe)}.json", dict(
                 case=case_id, recipe=recipe, experiment=experiment, gain=gain, flagging=flagging,
-                variant=p.get("variant"), recipe_record=dict(disposition="not_run", reason=reason),
+                variant=p.get("variant"), target_autoflag=autoflag,
+                recipe_record=dict(disposition="not_run", reason=reason),
                 evaluation=dict(status="invalid", reason=reason)))
         finish(summary)
 
@@ -335,10 +373,14 @@ def unit(output, case_id):
     for recipe in p["recipes"]:
         target = output / "results" / f"{case_id}__{safe(recipe)}.json"
         if target.exists():
+            done = json.loads(target.read_text())
+            if p["experiment"] == "B" and done.get("target_autoflag", "off") != autoflag:
+                raise ValueError(f"{target} was made with target autoflag {done.get('target_autoflag', 'off')}, "
+                                 f"the plan says {autoflag}; use a fresh output directory")
             continue
         experiment, gain, flagging = parse(recipe)
         result = dict(case=case_id, recipe=recipe, experiment=experiment, gain=gain, flagging=flagging,
-                      variant=p.get("variant"))
+                      variant=p.get("variant"), target_autoflag=autoflag)
         runtime = "casa" if experiment == "A" else "casa-pipeline"
         code = casa(runtime, "--casa-recipe", case_id, recipe, label=safe(recipe))
         rpath = work / safe(recipe) / "recipe.json"
@@ -1039,7 +1081,10 @@ def recipe_b(work, regen, gain, flagging, recipe, options, case_id, output):
         kwargs["apply_cal_mode_default"] = settings["apply_cal_mode_default"]
     size, masking = options.get("selfcal_imsize"), options.get("selfcal_masking", "auto")
     weblog = bool(options.get("pipeline_weblog", False))
+    autoflag = target_autoflag(options)
     modification = ["no regcal hif_makeimages"] + (["calonly + no hifv_flagtargetsdata"] if not flagging else [])
+    if autoflag == "on":
+        modification.append("target autoflag (target-only adaptation of target-vla) before hif_selfcal")
     if size:
         kwargs["hm_imsize"] = [int(size), int(size)]
         modification.append(f"hm_imsize {size}x{size}")
@@ -1064,6 +1109,7 @@ def recipe_b(work, regen, gain, flagging, recipe, options, case_id, output):
                   pipeline_weblog=weblog,
                   calonly_model_fix=calonly_fix,
                   flagtargetsdata=settings["flagtargetsdata"], selfcal_imsize=size, selfcal_masking=masking,
+                  target_autoflag=dict(setting="off") if autoflag == "off" else None,
                   center_mask=mask_info, modified_recipe=True, modification=", ".join(modification))
     stages = []
     # The HTML weblog is rendered after every pipeline task and is not used by this experiment (results come from
@@ -1102,6 +1148,24 @@ def recipe_b(work, regen, gain, flagging, recipe, options, case_id, output):
                     stages.append(st)
         else:
             stages.append(dict(stage="hifv_flagtargetsdata", status="skipped"))
+        if autoflag == "on":
+            from pipeline.h.cli import utils as cli_utils
+            mses = cli_utils.get_context().observing_run.measurement_sets
+            names = [Path(m.name) if Path(m.name).is_absolute() else work / m.name for m in mses]
+            if len(mses) != 1 or names[0].resolve() != inp.resolve():
+                return dict(record, flag_stages=stages, disposition="runtime_failure",
+                            reason=f"target autoflag: pipeline MS {[str(n) for n in names]} is not the working copy {inp}")
+            try:
+                record["target_autoflag"] = run_target_autoflag(mses[0], inp)
+            except Exception:
+                return dict(record, flag_stages=stages, disposition="runtime_failure",
+                            reason="target autoflag: " + traceback.format_exc()[-3000:])
+            stage = record["target_autoflag"]["stage"]
+            stages.append(stage)
+            if stage.get("all_flagged"):
+                return dict(record, flag_stages=stages, applications=[], correction_applied=dict(any=False),
+                            disposition="no_usable_output",
+                            reason="no usable output: the target autoflagger flagged every sample")
         task("hif_checkproductsize")(maximsize=planned["maximsize"])
         task("hif_makeimlist")(specmode="cont", datatype="regcal", field=field)   # no hif_makeimages (decision)
         try:
@@ -1199,6 +1263,160 @@ def decide_b(applications, problems, stages, flagging):
                                               else "weights may change" if weights
                                               else "calibration applied, flags unchanged"))
     return dict(split=(applications[0]["vis"] if applied else None, column), record=rec)
+
+
+# ---------------------------------------------------------------- optional target autoflagging (B)
+
+def autoflag_calls(corr_types, corrstring, tint, field, spw, intent="*TARGET*", settings=TARGET_AUTOFLAG):
+    """The flagdata passes of the pipeline's target-vla mode (no cont.dat), in its order, for the correlations the MS
+    has. Each pass: dict(name, polselect, args, calculate, extend), args without vis. A pass is skipped, as in
+    checkflag.do_rfi_flag, when its correlation is neither in corr_types nor the parallel-hand string corrstring."""
+    col = settings["datacolumn"]
+    common = dict(field=field, scan="", intent=intent, spw=spw, combinescans=False, action="apply", display="",
+                  extendflags=False, flagbackup=False)
+    extend = dict(common, mode="extend", ntime="scan", extendpols=True, growaround=False, flagneartime=False,
+                  flagnearfreq=False, savepars=False, **settings["extend"])
+
+    def available(corr):
+        pol = corr.split("_", 1)[1]
+        return pol in corr_types or pol == corrstring
+    passes = []
+    for corr, scale in settings["rflag"]:
+        if available(corr):
+            passes.append(dict(name=f"rflag {corr}", polselect=corr.split("_", 1)[1], calculate=True, extend=extend,
+                               args=dict(common, mode="rflag", correlation=corr, ntime="scan", datacolumn=col,
+                                         winsize=3, timedevscale=scale, freqdevscale=scale, timedev="", freqdev="",
+                                         savepars=False)))
+    for corr, cutoff in settings["tfcrop"]:
+        if available(corr):
+            passes.append(dict(name=f"tfcrop {corr}", polselect=corr.split("_", 1)[1], calculate=False, extend=extend,
+                               args=dict(common, mode="tfcrop", correlation=corr, ntime=tint, datacolumn=col,
+                                         freqcutoff=cutoff, timecutoff=cutoff, freqfit="line", flagdimension="freq",
+                                         savepars=False)))
+    passes.append(dict(name="final rflag", polselect=None, calculate=False, extend=None,
+                       args=dict(common, field="", spw="", mode="rflag", correlation="ABS_" + corrstring, ntime="scan",
+                                 datacolumn=col, winsize=3, savepars=True, **settings["final_rflag"])))
+    return passes
+
+
+def baseline_flags(vis):
+    """{(ant1, ant2): [flagged, total]} samples (correlation x channel x row, FLAG or FLAG_ROW) of the whole MS."""
+    from casatools import table
+    tb = table(); tb.open(str(vis))
+    try:
+        counts = {}
+        for start in range(0, tb.nrows(), 4096):
+            n = min(4096, tb.nrows() - start)
+            f = tb.getcol("FLAG", startrow=start, nrow=n) | tb.getcol("FLAG_ROW", startrow=start, nrow=n)[None, None, :]
+            per_row, size = f.sum(axis=(0, 1)), f.shape[0] * f.shape[1]
+            for a1, a2, k in zip(tb.getcol("ANTENNA1", startrow=start, nrow=n), tb.getcol("ANTENNA2", startrow=start, nrow=n),
+                                 per_row):
+                c = counts.setdefault((int(a1), int(a2)), [0, 0])
+                c[0] += int(k); c[1] += size
+        return counts
+    finally:
+        tb.close()
+
+
+def baseline_table(before, after):
+    """Per antenna pair: samples available at the start of the autoflagger and samples it newly flagged."""
+    out = []
+    for key in sorted(before):
+        (f0, total), (f1, total1) = before[key], after[key]
+        if total1 != total or f1 < f0:
+            raise ValueError(f"baseline {key}: sample count changed or flags removed")
+        out.append(dict(ant1=key[0], ant2=key[1], available=total - f0, newly_flagged=f1 - f0))
+    return out
+
+
+def antenna_flag_split(baselines, antenna):
+    """Newly flagged fraction on cross-correlation baselines touching `antenna` and on the other baselines (pooled
+    samples). Scores flags against the injection afterwards; never used by the flagger."""
+    if antenna is None or not baselines:
+        return None
+    out = {}
+    for name, touch in (("touching", True), ("other", False)):
+        sel = [b for b in baselines if b["ant1"] != b["ant2"] and (antenna in (b["ant1"], b["ant2"])) == touch]
+        avail, new = sum(b["available"] for b in sel), sum(b["newly_flagged"] for b in sel)
+        out[name] = dict(baselines=len(sel), available=avail, newly_flagged=new,
+                         fraction=new / avail if avail else None)
+    return out
+
+
+def run_target_autoflag(ms, vis, settings=TARGET_AUTOFLAG):
+    """CASA pipeline process: target-vla flagging on the working MS (ms: the pipeline's MeasurementSet domain object
+    for vis). Returns the record: setting, actual calls, named before/after summaries, the flag stage and per-baseline
+    counts. Flags are written to vis; the observed DATA column is the only data read."""
+    from casatasks import flagdata
+    from pipeline.hifv.heuristics import RflagDevHeuristic, mssel_valid
+    field = ",".join(str(f.id) for f in ms.get_fields(intent="TARGET"))
+    spw = ",".join(str(s.id) for s in ms.get_spectral_windows(science_windows_only=True))
+    sci = {int(s) for s in spw.split(",") if s}
+    corr_types = sorted({c for dd in ms.data_descriptions if dd.spw.id in sci
+                         for c in ms.polarizations[dd.pol_id].corr_type_string})
+    corrstring, tint = ms.get_vla_corrstring(), float(ms.get_integration_time_stats(stat_type="max"))
+    selection = dict(field=field, scan="", intent="*TARGET*", spw=spw)
+    record = dict(setting="on", settings=settings, selection=selection, correlations=corr_types,
+                  parallel_hands=corrstring, integration_time_s=tint, calls=[])
+    per_baseline_before = baseline_flags(vis)
+    summaries = [dict(flag_summary(flagdata(vis=str(vis), mode="summary", name="before", **selection)) or {},
+                      name="before")]
+    for step in autoflag_calls(corr_types, corrstring, tint, field, spw, settings=settings):
+        args = dict(step["args"])
+        if step["polselect"] and not mssel_valid(str(vis), field=field, spw=spw, correlation=step["polselect"],
+                                                 scan="", intent="*TARGET*"):
+            record["calls"].append(dict(name=step["name"], skipped="null data selection (pipeline mssel_valid)"))
+            continue
+        entry = dict(name=step["name"])
+        if step["calculate"]:
+            report = flagdata(vis=str(vis), **dict(args, action="calculate"))
+            if report is not None and report.get("nreport", 1) == 0:      # pipeline: null selection, no apply/extend
+                record["calls"].append(dict(entry, calculate=args, skipped="null rflag selection (nreport 0)"))
+                continue
+            ftdev = None if report is None else RflagDevHeuristic(ms, ignore_sefd=False)(report["report0"])
+            entry["calculate"] = dict(args, action="calculate")
+            if ftdev is not None:
+                args.update(timedev=ftdev["timedev"], freqdev=ftdev["freqdev"])
+        flagdata(vis=str(vis), **args)
+        entry["apply"] = args
+        if step["extend"]:
+            flagdata(vis=str(vis), **step["extend"])
+            entry["extend"] = step["extend"]
+        record["calls"].append(jsonable(entry))
+    summaries.append(dict(flag_summary(flagdata(vis=str(vis), mode="summary", name="after", **selection)) or {},
+                          name="after"))
+    stage = dict(flag_stage(AUTOFLAG_STAGE, [s for s in summaries if "flagged" in s], "before", "after"),
+                 ms=str(vis), commands=[c["name"] for c in record["calls"]])
+    baselines = baseline_table(per_baseline_before, baseline_flags(vis))
+    record.update(summaries=summaries, stage=stage, baselines=baselines,
+                  baseline_totals_match_summary=bool(stage.get("before") and
+                                                     sum(b["available"] for b in baselines) ==
+                                                     stage["before"]["total"] - stage["before"]["flagged"] and
+                                                     sum(b["newly_flagged"] for b in baselines) == stage.get("added")))
+    return record
+
+
+def flag_counts(rec):
+    """Samples already flagged, newly flagged by the target autoflagger (and its fraction of the samples available at
+    its start) and flagged afterward by hif_selfcal's applycal, from a B recipe record. None where not recorded."""
+    stages = rec.get("flag_stages") or []
+    af = next((s for s in stages if s.get("stage") == AUTOFLAG_STAGE), None)
+    sc = [s for s in stages if s.get("stage") == "hif_selfcal applycal"]
+    out = dict(target_autoflag="on" if af else "off", autoflag_status=af and af.get("status"), already_flagged=None,
+               total=None, available=None, autoflag_new=None, autoflag_new_fraction=None,
+               selfcal_new=None, selfcal_total=None, selfcal_status="not run" if not sc else None)
+    if af and af.get("before"):
+        b = af["before"]
+        out.update(already_flagged=b["flagged"], total=b["total"], available=b["total"] - b["flagged"])
+        if af.get("status") in ("added", "unchanged"):
+            out["autoflag_new"] = af["added"]
+            out["autoflag_new_fraction"] = af["added"] / out["available"] if out["available"] else None
+    if sc:
+        known = all(s.get("status") in ("added", "unchanged") for s in sc)
+        out.update(selfcal_status="known" if known else "unknown",
+                   selfcal_new=sum(s["added"] for s in sc) if known else None,
+                   selfcal_total=sum(s["after"]["total"] for s in sc) if known else None)
+    return out
 
 
 NATIVE = ("dirty.image.tt0", "initial.image.tt0", "initial.residual.tt0", "initial.psf.tt0", "initial.mask",
@@ -1859,6 +2077,9 @@ def main():
     ap.add_argument("--keep-work", action="store_true", help="Keep work MSs and calibration tables for inspection")
     ap.add_argument("--pipeline-weblog", action="store_true",
                     help="B: render the pipeline HTML weblog after each task (off by default: not used, costs runtime)")
+    ap.add_argument("--target-autoflag", choices=("off", "on"), default="off",
+                    help="B, plan: run the pipeline's target-vla RFI flagging (target-only adaptation, DATA column) on "
+                         "the working copy after import and the template stage, before hif_selfcal (default off)")
     ap.add_argument("--model", type=Path, help="Frozen ml.multitask output folder for exploratory predictions")
     ap.add_argument("--model-names", nargs="*", default=None)
     ap.add_argument("--parallel", type=int, default=1)
@@ -1868,7 +2089,7 @@ def main():
             ap.error("--plan needs --source-run and --experiment")
         plan(a.output, a.source_run, a.experiment, a.recipes, a.cases, a.reproduce, a.model, a.model_names,
              a.verify_regeneration, a.native_diagnostics, a.selfcal_imsize, a.selfcal_masking,
-             not a.no_calonly_model_fix, a.keep_work, a.pipeline_weblog)
+             not a.no_calonly_model_fix, a.keep_work, a.pipeline_weblog, a.target_autoflag)
     elif a.execute:
         execute(a.output, a.parallel)
     elif a.report:
