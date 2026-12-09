@@ -49,6 +49,7 @@ CUTS = ("k1", "k3", "k10", "k30", "p0.1", "p1")
 FEATS = [(ch, f"ph.{ch}.A.{c}", f"{ch} A.{c}") for ch in ("R", "C") for c in CUTS] + \
         [(ch, f"ph.{ch}.M{m}", f"{ch} M{m}") for ch in ("R", "C") for m in (2, 4)]
 EDGES = np.arange(0, 181, 15)
+PHASE_MASKS = (2, 3, 6, 7)                          # phase, amp+phase, phase+noise, amp+phase+noise
 
 
 def out_dir():
@@ -284,53 +285,57 @@ def features():
         fig.tight_layout()
         fig.savefig(out / "assets" / f"groups_{ch}.png", dpi=100)
         plt.close(fig)
-    # moments vs |phase|, next to the parity odd fractions
+    # residual moments vs |phase|, next to the parity-report residual odd fraction, for every phase-present mask
     par = list(csv.DictReader(open(ife._resolve(PARITY))))
     absphi = np.abs(phi)
     curves = {}
-    fig, ax = plt.subplots(2, 3, figsize=(17, 8), sharex=True)
-    for row, m in enumerate((2, 6)):
-        for col, keys in enumerate((("ph.R.M2", "ph.R.M4"), ("ph.C.M2", "ph.C.M4"))):
-            a = ax[row, col]
-            for n, c in zip(keys, ("#2f6f9f", "#c8553d")):
-                pts = []
-                for lo, hi in zip(EDGES[:-1], EDGES[1:]):
-                    v = X[n][(mask == m) & (absphi > lo) & (absphi <= hi)]
-                    q = quart(v)
-                    pts.append(dict(lo=float(lo), hi=float(hi), n=int(np.isfinite(v).sum()),
-                                    q25=float(q[0]), median=float(q[1]), q75=float(q[2])))
-                curves[f"mask {m}/{n}"] = pts
-                x = [(p["lo"] + p["hi"]) / 2 for p in pts]
-                a.plot(x, [p["median"] for p in pts], "o-", color=c, label=n.replace("ph.", ""))
-                a.fill_between(x, [p["q25"] for p in pts], [p["q75"] for p in pts], color=c, alpha=.18)
-            ref = stats[keys[0]][0]["median"], stats[keys[1]][0]["median"]
-            a.axhline(ref[0], color="#2f6f9f", ls=":", lw=.8); a.axhline(ref[1], color="#c8553d", ls=":", lw=.8)
-            a.set(title=f"{'R' if col == 0 else 'C'} moments, mask {m} ({GROUPS[m]})", ylabel="moment")
-            a.legend(fontsize=8); a.grid(alpha=.3)
-        a = ax[row, 2]
-        for img, c in (("residual", "#2f6f9f"), ("dirty", "#c8553d")):
-            pts = [p for p in par if p["image"] == img and p["quantity"] == "fO" and p["panel"] == "distribution"
+    fig, ax = plt.subplots(len(PHASE_MASKS), 2, figsize=(13, 3.3 * len(PHASE_MASKS)), sharex=True)
+    for row, m in enumerate(PHASE_MASKS):
+        a = ax[row, 0]
+        for n, c in zip(("ph.R.M2", "ph.R.M4"), ("#2f6f9f", "#c8553d")):
+            pts = []
+            for lo, hi in zip(EDGES[:-1], EDGES[1:]):
+                v = X[n][(mask == m) & (absphi > lo) & (absphi <= hi)]
+                q = quart(v)
+                pts.append(dict(lo=float(lo), hi=float(hi), n=int(np.isfinite(v).sum()),
+                                q25=float(q[0]), median=float(q[1]), q75=float(q[2])))
+            curves[f"mask {m}/{n}"] = pts
+            x = [(p["lo"] + p["hi"]) / 2 for p in pts]
+            a.plot(x, [p["median"] for p in pts], "o-", color=c, label=n.replace("ph.", ""))
+            a.fill_between(x, [p["q25"] for p in pts], [p["q75"] for p in pts], color=c, alpha=.18)
+            a.axhline(stats[n][m - 2]["median"], color=c, ls=":", lw=.9)   # matched no-phase group (mask m - 2)
+        a.set(title=f"Residual moments, mask {m} ({GROUPS[m]})", ylabel="moment")
+        a.legend(fontsize=8); a.grid(alpha=.3)
+        a = ax[row, 1]
+        for qty, c, lab in (("qE", "#2f6f9f", "even"), ("qO", "#c8553d", "odd")):
+            pts = [p for p in par if p["image"] == "residual" and p["quantity"] == qty and p["panel"] == "distribution"
                    and p["contrast"] == f"mask {m}" and p["sign"] == "both"]
+            if not pts:
+                raise SystemExit(f"{PARITY}: no residual {qty} distribution for mask {m}")
             x = [(float(p["lo"]) + float(p["hi"])) / 2 for p in pts]
-            a.plot(x, [float(p["median"]) for p in pts], "s-", color=c, label=f"{img} fO (parity report)")
+            a.plot(x, [float(p["median"]) for p in pts], "s-", color=c, label=f"residual {lab}: {qty} = log1p({lab} energy / MAD²)")
             a.fill_between(x, [float(p["q25"]) for p in pts], [float(p["q75"]) for p in pts], color=c, alpha=.18)
-            curves[f"mask {m}/{img} fO"] = [dict(lo=float(p["lo"]), hi=float(p["hi"]), n=int(p["n_rows"]),
-                                                 median=float(p["median"])) for p in pts]
-        a.set(title=f"Odd-energy fraction fO, mask {m}", ylabel="fO"); a.legend(fontsize=8); a.grid(alpha=.3)
-    for a in ax[1]:
+            curves[f"mask {m}/residual {qty}"] = [dict(lo=float(p["lo"]), hi=float(p["hi"]), n=int(p["n_rows"]),
+                                                     median=float(p["median"])) for p in pts]
+        a.set(title=f"Residual even/odd energies, mask {m} ({GROUPS[m]})", ylabel="log1p(energy / MAD²)")
+        a.legend(fontsize=8); a.grid(alpha=.3)
+    for a in ax[-1]:
         a.set_xlabel("injected |phase| (deg), 15° bins")
-    fig.suptitle("Phase moments vs injected phase strength (median, middle 50%; dotted: clean-control median), "
-                 "with the parity-vs-phase odd fractions", fontsize=11)
-    fig.tight_layout()
+    fig.suptitle("Residual (R) image vs injected phase strength: median and middle 50% "
+                 "(dotted: median of the matched group without phase error, mask − 2)", fontsize=11)
+    fig.tight_layout(rect=(0, 0, 1, .975))
     fig.savefig(out / "assets" / "moments_vs_phase.png", dpi=100)
     plt.close(fig)
     from scipy.stats import spearmanr
-    rho = {f"mask {m}/{n}": float(spearmanr(absphi[(mask == m) & np.isfinite(X[n])], X[n][(mask == m) & np.isfinite(X[n])]).correlation)
-           for m in (2, 6) for n in ("ph.R.M2", "ph.R.M4", "ph.C.M2", "ph.C.M4")}
+    rho = {}
+    for m in PHASE_MASKS:
+        for n in ("ph.R.M2", "ph.R.M4"):
+            ok = (mask == m) & np.isfinite(X[n])
+            rho[f"mask {m} ({GROUPS[m]})/{n.replace('ph.', '')}"] = float(spearmanr(absphi[ok], X[n][ok]).correlation)
     # bin counts must agree with the parity report's rows (same training rows, same bins)
-    for m in (2, 6):
+    for m in PHASE_MASKS:
         a = [p["n"] for p in curves[f"mask {m}/ph.R.M2"]]
-        b = [p["n"] for p in curves[f"mask {m}/residual fO"]]
+        b = [p["n"] for p in curves[f"mask {m}/residual qO"]]
         if a != b:
             print(f"WARNING mask {m}: bin counts {a} vs parity {b}", flush=True)
     (out / "features.json").write_text(json.dumps(dict(stats=stats, curves=curves, spearman_abs_phase=rho,
@@ -474,8 +479,11 @@ def report(answers):
         "<img src='assets/groups_R.png'><img src='assets/groups_C.png'>",
         "<details><summary>Table: median [25%, 75%] per group</summary>" + fstats + "</details>",
         "<h3>Phase moments vs injected phase strength</h3>",
-        "<p>Phase-only (mask 2) and phase+noise (mask 6) training rows in 15° bins of the injected |phase| (upper "
-        "edge included, as in the parity report). Right column: the odd-energy fraction fO = odd / (even + odd) from the "
+        "<p>Residual (R) image only. Rows: the four groups with a phase error (phase, amp+phase, phase+noise, "
+        "amp+phase+noise), training rows in 15° bins of the injected |phase| (upper edge included, as in the parity "
+        "report). Left: the residual phase moments M2, M4 (dotted: median of the matched group without phase error). "
+        "Right: the residual even energy qE (blue) and odd energy qO (red), q = log1p(mean square of the even/odd part "
+        "/ annulus MAD²), from the "
         "<a href='../../runs/parity-vs-phase-v220-train/report.html'>parity-vs-phase report</a> (its summary.csv, "
         "same rows and bins).</p>", "<img src='assets/moments_vs_phase.png'>", rho,
         "<h2>2. Fourier summaries with and without the even/odd features (from v1 PICK4)</h2>",
