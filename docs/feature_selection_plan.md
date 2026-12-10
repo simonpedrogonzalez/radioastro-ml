@@ -640,3 +640,13 @@ The job writes `ml/runs/column-optuna-v220/report.html`. Rerun the submit comman
 after an interruption to resume. Once the report exists, run the sync command below.
 
     bin/sync-reports ml/runs/column-optuna-v220
+
+### PICK4-only column search
+
+    bin/submit ml-cpu python -m ml.column_optuna --space pick4 --search-hours 5 \
+        --output ml/runs/column-optuna-pick4-v220
+
+Only PICK4's 99 columns have switches. The other 89 reduced-FULL columns are always excluded, so a trial
+can remove PICK4 columns but never add new ones. The search starts from PICK4, PICK4 without the six residual
+amplitude shares, and the six single-share removals. Confirmation and the report are the same as above
+(PICK4, FULL and PICK4 minus amp are refitted as references).

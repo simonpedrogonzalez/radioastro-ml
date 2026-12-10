@@ -1,7 +1,10 @@
 """Search the v220 catalogue one column at a time. Use existing train/validation tables.
 
   bin/submit ml-cpu python -m ml.column_optuna
+  bin/submit ml-cpu python -m ml.column_optuna --space pick4 --search-hours 5 \
+      --output ml/runs/column-optuna-pick4-v220
 
+--space pick4 only switches PICK4's own columns off; columns outside PICK4 stay out.
 Allow nine hours for search, followed by three-seed confirmation. Rerun the same
 command after an interruption. The chosen trials are frozen before confirmation.
 """
@@ -63,8 +66,10 @@ def finalists(study, metrics):
     return numbers
 
 
-def search(runner, cat, columns, starts, hours, max_trials, metrics):
-    """Search unique input names. Overlapping catalogue units share the same switch."""
+def search(runner, cat, columns, starts, hours, max_trials, metrics, all_columns=None):
+    """Search unique input names. Overlapping catalogue units share the same switch.
+    Columns in all_columns but not in columns are always excluded."""
+    all_columns = columns if all_columns is None else all_columns
     identity = dict(protocol=1, provenance=runner.provenance, catalogue=fc.catalogue_hash(cat),
                     columns=columns, starts=starts, seeds=runner.seeds, objectives=metrics,
                     matrix=fa.matrix_hash(*cat.build(cat.definition(cat.units()))))
@@ -82,7 +87,7 @@ def search(runner, cat, columns, starts, hours, max_trials, metrics):
         selected = [n for n in columns if trial.suggest_categorical(n, [False, True])]
         if not selected:
             raise TrialPruned("No input columns selected")
-        off = set(columns).difference(selected)
+        off = set(all_columns).difference(selected)
         cid = fs.set_id("T", selected)
         fitted = fs.ensure(runner, cat, cid, cat.units(), dict(stage="column search"), exclude=off)
         path = runner.output / "configs" / fitted / f"seed{runner.seeds[0]}" / "results.json"
@@ -107,7 +112,7 @@ def run(a, out):
     pick, full = global_fft.saved_refs(ife._resolve(a.reference))
     references = {name: list(cat.build(d)[0]["feature_names"]) for name, d in
                   (("PICK4", pick), ("FULL", full))}
-    columns = cat.columns(cat.units())
+    all_columns = cat.columns(cat.units())
     ramp = cat.columns([global_fft.RAMP])
     p4 = references["PICK4"]
     if len(p4) != 99 or len(references["FULL"]) != 188 or len(ramp) != 6 or not set(ramp) <= set(p4):
@@ -115,9 +120,14 @@ def run(a, out):
     references["PICK4 minus amp"] = [n for n in p4 if n not in ramp]
     # Directly probe each amplitude share, then let TPE vary every column.
     probes = {f"PICK4 minus {share}": [n for n in p4 if n != share] for share in ramp}
-    starts = [*references.values(), *probes.values()]
+    if a.space == "pick4":
+        columns = p4
+        starts = [p4, references["PICK4 minus amp"], *probes.values()]
+    else:
+        columns = all_columns
+        starts = [*references.values(), *probes.values()]
     metrics = OBJECTIVES[a.objective]
-    study = search(trials, cat, columns, starts, a.search_hours, a.max_trials, metrics)
+    study = search(trials, cat, columns, starts, a.search_hours, a.max_trials, metrics, all_columns)
     by_number = {t.number: t for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))}
     sets = dict(references)
     for number in study.user_attrs["finalists"]:
@@ -126,7 +136,7 @@ def run(a, out):
     confirm = fa.Runner(out, cat, cfg["confirm_seeds"], a.jobs, prov)
     for name, selected in sets.items():
         fs.ensure(confirm, cat, name, cat.units(), dict(stage="confirmation", change=name),
-                  exclude=set(columns).difference(selected))
+                  exclude=set(all_columns).difference(selected))
     scores = fs.Scores(confirm, cat.val, cfg["bootstrap"], cfg["margin"], cfg["bins"])
     ranked = sorted(sets, key=lambda cid: -scores.load(cid)["point"]["f1_mean"])
     rows = [[name, str(len(sets[name])), fs.fmt(scores.load(name)["point"]["f1_mean"]),
@@ -149,8 +159,10 @@ def run(a, out):
         ("Columns in each set", "".join(f"<details><summary>{name}</summary>"
                                         f"<p>{', '.join(html.escape(n) for n in cols)}</p></details>"
                                         for name, cols in sets.items()))]
-    fs.report(out, "Optuna over individual columns", f"<p>{len(by_number)} completed trials over "
-              f"{len(columns)} independently selectable columns. Search objectives: {', '.join(metrics)} "
+    scope = (" (PICK4's own columns; columns outside PICK4 are never added)" if a.space == "pick4" else "")
+    fs.report(out, "Optuna over individual columns" + (" within PICK4" if a.space == "pick4" else ""),
+              f"<p>{len(by_number)} completed trials over "
+              f"{len(columns)} independently selectable columns{scope}. Search objectives: {', '.join(metrics)} "
               f"(validation, seed 42). The finalists include the best observed mean presence F1. "
               f"Confirmation seeds: "
               f"{', '.join(map(str, confirm.seeds))}.</p>", scores, ranked, {n: n for n in ranked},
@@ -163,6 +175,8 @@ def main(argv=None):
     ap.add_argument("--config", default=global_fft.PRIMARY_CONFIG)
     ap.add_argument("--objective", default="ec-j", choices=OBJECTIVES,
                     help="ec-j repeats the grouped search objectives; F1 is the mean presence macro F1")
+    ap.add_argument("--space", default="full", choices=("full", "pick4"),
+                    help="full: every reduced FULL column; pick4: only remove PICK4 columns, never add others")
     ap.add_argument("--reference", default=f"{global_fft.SOURCE}/optuna/confirm")
     ap.add_argument("--output", default="ml/runs/column-optuna-v220")
     ap.add_argument("--search-hours", type=float, default=9)
