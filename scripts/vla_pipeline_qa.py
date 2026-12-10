@@ -1352,9 +1352,14 @@ def run_target_autoflag(ms, vis, settings=TARGET_AUTOFLAG):
     field = ",".join(str(f.id) for f in ms.get_fields(intent="TARGET"))
     spw = ",".join(str(s.id) for s in ms.get_spectral_windows(science_windows_only=True))
     sci = {int(s) for s in spw.split(",") if s}
+    pols = {p.id: p for p in ms.polarizations}       # by POLARIZATION row id: the list need not be indexable by it
     corr_types = sorted({c for dd in ms.data_descriptions if dd.spw.id in sci
-                         for c in ms.polarizations[dd.pol_id].corr_type_string})
-    corrstring, tint = ms.get_vla_corrstring(), float(ms.get_integration_time_stats(stat_type="max"))
+                         for c in pols[dd.pol_id].corr_type_string})
+    # = MeasurementSet.get_vla_corrstring() (parallel hands of the first data description's polarization), but with
+    # the polarization looked up by id: the pipeline indexes the list by pol_id, which fails when they differ.
+    first = pols[ms.data_descriptions[0].pol_id].corr_type_string if pols and ms.data_descriptions else []
+    corrstring = ",".join(sorted(set(first).difference({"RL", "LR", "XY", "YX"})))
+    tint = float(ms.get_integration_time_stats(stat_type="max"))
     selection = dict(field=field, scan="", intent="*TARGET*", spw=spw)
     record = dict(setting="on", settings=settings, selection=selection, correlations=corr_types,
                   parallel_hands=corrstring, integration_time_s=tint, calls=[])
