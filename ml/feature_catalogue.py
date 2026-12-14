@@ -115,6 +115,8 @@ def unit_specs():
 
 # ---------------------------------------------------------------- tables
 
+LOADERS = dict(image=ife.load_table, fft=fa.load_fft_table, peaks=fa.peaks_table, phase=fa.phase_table,
+               phasec=fa.phasec_table, polar=ra.load_polar, paper=ra.load_paper, energy=ea.load_variants)
 EXTRACTORS = dict(image="extract", fft="extract_fourier_variants", peaks="extract_fourier_peaks",
                   phase="extract_fourier_phase", phasec="extract_fourier_phase_c", polar="extract_polar_features",
                   paper="extract_paper_profiles",
@@ -203,18 +205,29 @@ def load_tables(cfg, train, val, need, harmonics=True):
     if missing:
         raise SystemExit(f"Tables missing for the chosen units: {missing} (python -m ml.feature_catalogue --commands "
                          "prints the extraction commands)")
-    loaders = dict(image=ife.load_table, fft=fa.load_fft_table, peaks=fa.peaks_table, phase=fa.phase_table,
-                   phasec=fa.phasec_table,
-                   polar=ra.load_polar, paper=ra.load_paper, energy=ea.load_variants)
-    T, code = {}, {}
+    T = {}
     for k in ORDER:
         if k not in need:
             continue
         f = table_files(cfg, k)
-        T[k] = {s: joined(loaders[k], f[s], d, s) for s, d in (("train", train), ("val", val))}
-        if k != "image" and T[k]["train"]["code_sha256"] != T[k]["val"]["code_sha256"]:
+        T[k] = {s: joined(LOADERS[k], f[s], d, s) for s, d in (("train", train), ("val", val))}
+    return T, check_tables(T, harmonics)
+
+
+def needed_tables(units, specs):
+    """Table kinds the units need, with the tables their loaders depend on."""
+    need = {t for u in units if u in specs for t in specs[u]["tables"]}
+    return need | ({"fft"} if need & {"peaks", "phase", "phasec"} else set()) | ({"polar"} if "paper" in need else set())
+
+
+def check_tables(T, harmonics=True):
+    """Gates of loaded tables {kind: {"train": fitting rows, "val": rows they are applied to}}: same feature code in
+    both slots and the cross-table checks. Returns {kind: code/file hashes}."""
+    code = {}
+    for k, t in T.items():
+        if k != "image" and t["train"]["code_sha256"] != t["val"]["code_sha256"]:
             raise SystemExit(f"Train and validation {k} tables were extracted with different feature code")
-        code[k] = dict(code=T[k]["train"].get("code_sha256"), files=T[k]["train"]["file_sha256"] + T[k]["val"]["file_sha256"])
+        code[k] = dict(code=t["train"].get("code_sha256"), files=t["train"]["file_sha256"] + t["val"]["file_sha256"])
     if "peaks" in T:
         for s in ("train", "val"):
             fa.peaks_checks(T["peaks"][s], T["fft"][s], f"{s} peaks tables")
@@ -240,7 +253,7 @@ def load_tables(cfg, train, val, need, harmonics=True):
         bad = ea.problems(T["energy"])
         if bad:
             raise SystemExit("Energy-variant tables:\n  " + "\n  ".join(bad))
-    return T, code
+    return code
 
 
 def commands(cfg):
