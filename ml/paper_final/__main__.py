@@ -154,7 +154,7 @@ def stage_validate(a):
     atomic_write_json(out / "pick4.json", dict(names=ref["names"], definition=ref["definition"], matrix_hash=mh,
                                                saved_key=ref["config"].get("key"), folder=ref["folder"],
                                                provenance=prov, composition=comp,
-                                               seeds={s: dict(best_epoch=r["best_epoch"], params=r["params"],
+                                               seeds={str(s): dict(best_epoch=r["best_epoch"], params=r["params"],
                                                               scale=r["scale"]) for s, r in ref["seeds"].items()}))
     for s, r in ref["seeds"].items():
         atomic_write_json(out / "historical" / f"seed{s}" / "results.json", r)

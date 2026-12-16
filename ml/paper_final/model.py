@@ -92,7 +92,7 @@ def reconcile(runs):
             r = json.loads((folder / f"seed{s}" / "results.json").read_text())
             with np.load(folder / f"seed{s}" / "predictions_val_xgb_mlp.npz", allow_pickle=False) as z:
                 preds[s] = (z["row_ids"].astype(str), z["decoded"])
-            rec["seeds"][s] = dict(eC_rmse=r["metrics"]["y_all"]["rmse"], J=r["losses"]["J"], epoch=r["best_epoch"],
+            rec["seeds"][str(s)] = dict(eC_rmse=r["metrics"]["y_all"]["rmse"], J=r["losses"]["J"], epoch=r["best_epoch"],
                                    params=r["params"])
         rec["eC_rmse_mean"] = float(np.mean([v["eC_rmse"] for v in rec["seeds"].values()]))
         rows_hash = hashlib.sha256("\n".join(preds[SEEDS[0]][0]).encode()).hexdigest()
@@ -103,8 +103,8 @@ def reconcile(runs):
             rec["vs"] = base[0]
             rec["same_matrix"] = cfg.get("matrix_hash") == base[1]
             rec["same_rows"] = rows_hash == base[2]
-            rec["same_epochs"] = all(rec["seeds"][s]["epoch"] == base[3][s]["epoch"] for s in SEEDS)
-            rec["same_params"] = all(rec["seeds"][s]["params"] == base[3][s]["params"] for s in SEEDS)
+            rec["same_epochs"] = all(rec["seeds"][str(s)]["epoch"] == base[3][str(s)]["epoch"] for s in SEEDS)
+            rec["same_params"] = all(rec["seeds"][str(s)]["params"] == base[3][str(s)]["params"] for s in SEEDS)
             rec["max_prediction_difference"] = float(max(np.max(np.abs(preds[s][1] - base[4][s][1]))
                                                          if rec["same_rows"] else np.inf for s in SEEDS))
         rows.append(rec)
@@ -303,7 +303,7 @@ def validate_families(tr, va, groups, out, jobs, seeds=SEEDS):
             raw = mt.predict_mlp(fm, va["X"])
             p = Path("predictions") / f"mlp_seed{s}.npz"
             save_prediction(out / p, va["row_ids"], raw, mt.decode(raw, fm["scale"]), epoch=fm["best_epoch"])
-            files.append(str(p)); epochs[s] = fm["best_epoch"]
+            files.append(str(p)); epochs[str(s)] = fm["best_epoch"]
         fams["mlp"] = dict(epochs=epochs, scale=fm["scale"].tolist(), files=files)
         atomic_write_json(state_file, state)
     st, sv, oof = stage(tr, va, fitted, groups, jobs)
@@ -323,7 +323,7 @@ def validate_families(tr, va, groups, out, jobs, seeds=SEEDS):
             raw = mt.predict_mlp(fm, sv["X"])
             p = Path("predictions") / f"xgb_mlp_seed{s}.npz"
             save_prediction(out / p, va["row_ids"], raw, mt.decode(raw, fm["scale"]), epoch=fm["best_epoch"])
-            files.append(str(p)); epochs[s] = fm["best_epoch"]
+            files.append(str(p)); epochs[str(s)] = fm["best_epoch"]
         fams["xgb_mlp"] = dict(epochs=epochs, scale=fm["scale"].tolist(), files=files,
                                expert_params={n: fitted[n]["params"] for n in ("xgb_independent", "xgb_shared")})
         atomic_write_json(state_file, state)
