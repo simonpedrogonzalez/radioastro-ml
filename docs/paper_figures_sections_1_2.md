@@ -80,7 +80,7 @@ Data: `runs/simulation-parametrization-v2-20261104` (`metrics.csv`, `bounds.json
 Layout: full width, one row, 3 panels, about 2.4 in high.
 - (a) Amplitude: x = $A$ (log axis, plain ticks 0.01, 0.1, 1, 10), attenuation and amplification in one panel, a thin vertical line at the neutral $A=1$.
 - (b) Phase: x = $\lvert\phi\rvert$ in degrees (linear, 0 to 180). Positive and negative phase give the same curves, so plot one and say so in the report.
-- (c) Noise: x = $r$ (log axis).
+- (c) Noise: x = $r$ (log axis), starting at $10^{-3}$ (revised 2026-12-17: the decades below are empty and waste space).
 - y = $e_C$ for each error alone.
 - Revised 2026-12-17 (second time): no per-template or per-antenna lines and no legend for them. In every panel draw one mean line over all measured curves (template, antenna and seed, i.e. 36 curves in (a) split into attenuation and amplification, 18 in (b), 9 in (c)), plus a light gray band between the lowest and the highest curve. All three panels then look alike, even though only (c) varies the noise realization.
 - The curves are sampled at different x (e.g. noise $r=a/\mathrm{SNR}_0$ differs per template), so first interpolate each curve onto one common x grid (log in $A$ and $r$, linear in $\phi$, as in the report's interpolated plots). Take the mean and the min and max only where all curves of the panel are defined, and say in the report where the band is cut.
