@@ -1,6 +1,6 @@
 # Image models on v220: CNN and DINOv2 against the PICK4 families
 
-Requested 2026-12-17. Goal: test whether models that see the imaging products directly do better than the feature models, on the same data, task and protocol as the five-family comparison of the paper (Table 2 in `docs/paper_final_evaluation.md`, `ml/paper_final/model.py`, results in `ml/runs/paper-final-v220/validation/table2.csv`). Today the paper's claim that "the information was in the features rather than in the model" rests only on the dataset v1 three-class experiment (`docs/pretrained_cnn_ablations.md`, `docs/minimal_nn_approaches_plan.md`). This adds the v220 rows.
+Requested 2026-12-17. Goal: test whether models that see the imaging products directly do better than the feature models, on the same data, task and protocol as the five-family comparison of the paper (Table 2 in `docs/paper_final_evaluation.md`, `ml/paper_final/model.py`, results in `ml/runs/paper-final-v220-templatefolds/validation/table2.csv` once `docs/paper_final_template_folds.md` has run, the template-grouped refit that replaces `ml/runs/paper-final-v220`). Today the paper's claim that "the information was in the features rather than in the model" rests only on the dataset v1 three-class experiment (`docs/pretrained_cnn_ablations.md`, `docs/minimal_nn_approaches_plan.md`). This adds the v220 rows.
 
 This is a model change only. Do not change the dataset, the targets, the splits, PICK4 or the saved family fits. Read-only on existing runs. Validation only (train → validation), no test scoring unless I ask.
 
@@ -58,7 +58,7 @@ If the full matrix is too expensive, run step 2 first and ask me before step 3.
 ## Output
 
 - New run folder, e.g. `ml/runs/image-models-v220/`, with per-fit predictions (same row ids and npz format as `ml/paper_final` predictions), settings, training curves, the input-cache hash and `report.html`.
-- Report table in the format of `table2.csv`, with the five feature families and the constant baseline copied from `paper-final-v220/validation/table2.csv` and the new image-model rows below them, so it can go straight into the paper as extra rows of `tab:families`.
+- Report table in the format of `table2.csv`, with the five feature families and the constant baseline copied from `paper-final-v220-templatefolds/validation/table2.csv` and the new image-model rows below them, so it can go straight into the paper as extra rows of `tab:families`.
 - Per-output validation scores for every image model, as in `supplement.csv`.
 - One sentence answer: do image models reach the MLP stack's $e_C$ RMSE and $J$, and does adding even and odd channels matter on v220 as it did on v1?
 
