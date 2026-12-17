@@ -8,18 +8,26 @@ General:
 - Do not change the dataset, the targets or any existing run. Read-only on existing runs.
 - Name files after the LaTeX label. Do not copy them into the paper folder (I do that).
 
+Images: every image panel uses the repo's standard image style, the one of `scripts/imaging/plot_utils.py` (`casa_image_to_png`, with `shared_fits_display_limits` for a shared scale). That is the `inferno` colormap, a linear symmetric range at the 99.5th percentile of $\lvert$values$\rvert$, the full field, mJy/beam on the colorbar, and the beam ellipse. Reuse those functions (or factor their style out) instead of writing a new `imshow` setup per figure. Adapt only what the paper needs: figure size, fonts and line widths from the paper style, no titles, panel letters, and one shared colorbar where panels are compared. Do not change the colormap, the scaling or the field of view per figure. If a figure needs a crop to be readable, say so in the report.
+
 Error types and labels: amplitude, phase, Gaussian noise (in text and legends "amplitude", "phase", "noise"). Combinations in the order: control, amp, phase, noise, amp+phase, amp+noise, phase+noise, amp+phase+noise (same as `MASK_LABELS`). The noise strength is always $r=a/\mathrm{SNR}_0$. Never put $a$ on an axis.
 
-## 1. `fig-snrcorr`: visibility change versus image damage (Section 1.4, Targets)
+## 1. `fig-snrcorr`: same visibility change, different damage (Section 1.4, Targets)
 
-Purpose: show that the visibility change in noise units $\lVert\Delta V/\sigma\rVert_2$ does not determine the image damage. A large value can barely change the image for one error type, and equal values can mean very different damage for different types. It motivates image-domain targets. Currently a placeholder in the tex.
+Revised 2026-12-17. The first version (scatter plus two images with "similar" values) is not what I want.
 
-Data: `runs/simulation-parametrization-v2-20261104/metrics.csv` (single-error sweeps on 3 templates, low, middle and high SNR, 2 antennas each). `SNR_corr_actual` is $\lVert\Delta V/\sigma\rVert_2$ (`docs/constant_antenna_error_refactor_plan.md`) and `e_TM_2` the recovery error. Confirm that `e_TM_2` is the paper's $e_C=\lVert C-T\rVert_2/\lVert T\rVert_2$ before using it, and say so in the report. The images are under `sources/<src>/recovery/cases/<id>/imaging/`.
+Purpose: one example showing that the same visibility change in noise units $\lVert\Delta V/\sigma\rVert_2$, spread differently over the visibilities, gives very different image damage. Gaussian noise spreads it over all visibilities, a phase error puts it on the baselines of one antenna.
 
-Layout: full width (6.7 in), one row, about 2.4 in high, 3 panels.
-- (a) Scatter, x = $\lVert\Delta V/\sigma\rVert_2$ (log axis, it spans several decades), y = $e_C$, one color per error type, all valid sweep cases. Dashed horizontal line at $e_C=0.05$.
-- (b), (c) Restored images $I$ of two single-error cases with similar $\lVert\Delta V/\sigma\rVert_2$ (within about 20%) but very different $e_C$, preferably of different error types on the same template. Same color scale for both (shared colorbar, Jy/beam, or divided by the source flux $F$), axes in beam units, central region only (about ±8 beams). Mark both cases in (a) with an open circle and the panel letter.
-- Report for the caption: the template, error type, parameter, $\lVert\Delta V/\sigma\rVert_2$ and $e_C$ of the two cases.
+Cases: one template, two single-error cases with the same noise realization:
+- (a) Gaussian noise alone.
+- (b) a phase error alone on one antenna, with clear damage (e.g. $e_C$ about 0.1 to 0.3). The phase case of the first version is a good start (1119-030, $\phi=-90^\circ$ on antenna 7, $\lVert\Delta V/\sigma\rVert_2=235$, $e_C=0.164$).
+
+Make $\lVert\Delta V/\sigma\rVert_2$ equal, not similar. Compute it for the phase case first. For noise, $\Delta V=(a-1)\,n$, so $\lVert\Delta V/\sigma\rVert_2=(a-1)\lVert n/\sigma\rVert_2$ is linear in $a$. Solve $a$ so that it equals the phase value, simulate that noise case on CHPC with the dataset imaging (Section 2.3 of the paper), and measure both values after the simulation. They must agree to about 0.1%. Measure $\Delta V$ against the same uncorrupted visibilities with the same thermal noise, for both cases. Use the gain-only $\Delta V$ (before the noise), as in the first version.
+
+Layout: images only, no scatter plot. Two panels side by side with one shared colorbar, two thirds of the width (4.4 in, `width=.66\linewidth`), about 2.2 in high.
+- Show the restored image $I$ of each case, in the standard image style (see "Images" below), on one shared color scale.
+- Inside each panel, a short text with the error and its parameter, $\lVert\Delta V/\sigma\rVert_2$ (same number of digits in both) and $e_C$.
+- Report for the caption: template, antenna, $\phi$, $a$ and $r$, both measured $\lVert\Delta V/\sigma\rVert_2$ and their relative difference, both $e_C$.
 
 ## 2. `fig-census`: the templates (Section 2, replaces `band-config.png` and `source-flux.png`)
 
@@ -32,7 +40,9 @@ Layout: full width, 2 x 2 panels, about 4.4 in high.
 - (b) Array configuration: bar counts for A, B, C, D.
 - (c) Observing band: bar counts for L, S, C, X, Ku (frequency order).
 - (d) Simulated source flux density: histogram on a log x axis (Jy, ticks 0.5, 1, 2, 5, ...).
-- All 220 templates. Optionally stack the bars by split (train, val, test) in neutral shades if it stays readable, else leave splits out.
+- Revised 2026-12-17: do not stack the splits. In every panel draw the three splits (train, val, test) as grouped bars next to each other within each category or bin, in three neutral shades, with one shared legend.
+- y = fraction of the templates of each split (train has 154 templates, val and test 33 each, so raw counts cannot be compared). Write the counts per split in the report, not on the bars.
+- For the two histograms, use few wide bins (about 6 to 8) so the grouped bars stay readable. Time on source: bins in minutes with the last one open (e.g. "> 20"), since one template has 58 min. Flux: bins evenly spaced in log (e.g. 0.05 to 0.2, 0.2 to 0.5, 0.5 to 1, 1 to 2, 2 to 5, 5 to 11 Jy), labeled with plain numbers.
 - Do not include the flux checks of the old figure (simulated against original CLEAN flux, recovered flux). They are not needed here.
 - Report for the caption: median and range of time on source, counts per band and configuration, flux range.
 
@@ -43,7 +53,14 @@ Purpose: show briefly the three main interactions behind negative damage. The te
 2. Attenuation hides a phase error on the same antenna.
 3. Noise reduces the damage of a strong amplitude error (CLEAN stops earlier and fits less fake structure).
 
-Data: the dimming sweeps of `scripts/negative_damage_examples.py` on template 0449+113, one of `runs/negative-damage-examples-20261109-{1508,1556,1654}` (use the run whose report has exactly these three sweeps: $r=0.5$ fixed with $A$ swept on antenna 3, $\phi=180^\circ$ fixed with $A$ swept on antenna 6, $A=14.5$ fixed with $r$ swept on antenna 3). A copy of that report is in the vault at `Assets/HTML/negative-damage-dimming-20261109/report.html`. Use only its three line plots, not the image panels.
+Revised 2026-12-17 (data). The first version used `runs/negative-damage-examples-20261109-1654` (set up from `dataset-v2-matched-train`). The vault report I referred to (`Assets/HTML/negative-damage-dimming-20261109/report.html`) came from a different, local run (`runs/negative-damage-dimming-20261109`, set up from `dataset-v2-matched-smoke-20261105`). The case ids differ. The phase sweep (b) agrees, but the two sweeps with strong noise do not (rescue: noise alone $e_C=0.84$ against 1.07, strongest damage $-0.45$ at $A=12.5$ against $-0.31$ at $A=20$). At $r=0.5$ the image SNR is about 2, so one noise realization is not representative. So re-simulate the sweeps over several noise realizations.
+
+Data: new CHPC run, e.g. `runs/negative-damage-realizations-<date>`, with `scripts/negative_damage_examples.py` extended by an option for the number of realizations (do not change the existing runs).
+- Template 0449+113 (train split of v220). Set up from the configuration of the v220 training part that contains it, so imaging, flux and reference match the paper dataset. Say which in the report.
+- Same three experiments, antennas, fixed values and sweep grids as before ($r=0.5$ fixed with $A$ swept on antenna 3, $\phi=180^\circ$ fixed with $A$ swept on antenna 6, $A=14.5$ fixed with $r$ swept on antenna 3).
+- 10 noise realizations (noise seeds `stream_seed(config_seed, source, f"noise:{i}")`, $i=0..9$). Every case of one realization (control, fixed error alone, each sweep value) uses that realization, so the damage is a matched difference.
+- For each realization and sweep value, damage $\Delta e_{C,k}=e_C(\text{fixed}+\text{swept})-e_C(\text{fixed alone})$.
+- Estimate the CASA cost from a smoke run first (one realization) and report it. If the full run is too expensive, use 5 realizations and say so.
 
 Layout: full width, one row, 3 panels, about 2.3 in high.
 - x = the swept parameter: $A$ (log axis, plain ticks 1, 2, 5, 10, 20) in (a), $A$ (log axis, plain ticks 0.01, 0.1, 1) in (b), $r$ (log axis) in (c).
@@ -51,7 +68,8 @@ Layout: full width, one row, 3 panels, about 2.3 in high.
 - A thin horizontal line at 0. Below 0 means adding the error improved the recovery. Shade the region below 0 very lightly or label it once.
 - The fixed error and its $e_C$ go in a short text inside each panel (e.g. "noise $r=0.5$ fixed, $e_C=0.84$"), not as a title.
 - Simplify: no "strongest" circles, no grid, line plus markers in the color of the swept error type.
-- Report for the caption: fixed values, $e_C$ of the fixed error alone, and the most negative damage with its parameter.
+- Across realizations: draw the median as line plus markers, and a shaded band from the 16th to the 84th percentile in the same color (light). Optionally the single realizations as very thin, faint lines if it stays readable.
+- Report for the caption: fixed values, the median and range of $e_C$ of the fixed error alone over the realizations, the most negative median damage with its parameter, and for each sweep value the fraction of realizations with negative damage.
 
 ## 4. `fig-ranges`: choosing the error strengths (Section 2.2, replaces Table `tab:ranges`)
 
@@ -63,9 +81,13 @@ Layout: full width, one row, 3 panels, about 2.4 in high.
 - (a) Amplitude: x = $A$ (log axis, plain ticks 0.01, 0.1, 1, 10), attenuation and amplification in one panel, a thin vertical line at the neutral $A=1$.
 - (b) Phase: x = $\lvert\phi\rvert$ in degrees (linear, 0 to 180). Positive and negative phase give the same curves, so plot one and say so in the report.
 - (c) Noise: x = $r$ (log axis).
-- y = $e_C$ for each error alone. One color per template SNR (low, middle, high, neutral colors, not the error-type colors) and line style per antenna (solid large, dashed small). For noise, average the seeds per template or show them as thin lines of the same color.
+- y = $e_C$ for each error alone.
+- Revised 2026-12-17 (second time): no per-template or per-antenna lines and no legend for them. In every panel draw one mean line over all measured curves (template, antenna and seed, i.e. 36 curves in (a) split into attenuation and amplification, 18 in (b), 9 in (c)), plus a light gray band between the lowest and the highest curve. All three panels then look alike, even though only (c) varies the noise realization.
+- The curves are sampled at different x (e.g. noise $r=a/\mathrm{SNR}_0$ differs per template), so first interpolate each curve onto one common x grid (log in $A$ and $r$, linear in $\phi$, as in the report's interpolated plots). Take the mean and the min and max only where all curves of the panel are defined, and say in the report where the band is cut.
+- Mean line in the error-type color, band light gray. Keep the sampled-range spans (strong darker, weak lighter) but make them light enough that the gray band stays visible on top, e.g. a pale tint of the error-type color.
+- x covers the full tested range of each sweep, as in the report (for noise down to the smallest tested $r$, about $10^{-5}$, not cut at 0.002).
 - Background spans for what was sampled: strong range darker, weak band lighter (no weak band for noise). Dashed horizontal lines at $e_C=0.05$ and $0.9$.
-- Panels may have different y ranges. If amplification (up to about 3.6) squeezes the rest, cut the y axis at about 1.5 and say so in the report.
+- Panels may have different y ranges. If amplification (up to about 3.6) squeezes the rest, cut the y axis at about 1.5 and say so in the report. The caption explains the mean line and the band, so no legend is needed.
 - Report for the caption: the final ranges (strong range, weak band, sampling linear or log) for each error, as in the current table, so they can go in the caption.
 
 ## 5. `fig-targets`: target distributions (Section 2.3, replaces `figure1.pdf`)
