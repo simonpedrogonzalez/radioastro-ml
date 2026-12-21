@@ -18,8 +18,10 @@ def _replace_input(model: nn.Module, channels: int) -> None:
             new.weight.copy_(torch.cat((old.weight, old.weight.mean(1, keepdim=True)), 1) * 3 / 4)
         elif channels == 2:
             new.weight.copy_(old.weight[:, :2] * 3 / 2)
+        elif channels > 4:   # mean of the three pretrained kernels in every channel, scaled by 3/channels
+            new.weight.copy_(old.weight.mean(1, keepdim=True).repeat(1, channels, 1, 1) * 3 / channels)
         else:
-            raise ValueError("ResNet input must have two, three, or four channels")
+            raise ValueError("ResNet input must have two, three, four or more than four channels")
     model.conv1 = new
 
 

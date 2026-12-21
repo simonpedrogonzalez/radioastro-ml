@@ -10,7 +10,8 @@
 
 Each stage writes under --output (default ml/runs/paper-final-v220) and re-renders report.html. Test scoring needs
 spec.json (written by validate) and bundle/ (fit), and refuses while the identity audit lists an unresolved
-cross-split overlap (pass --overlap-resolution TEXT once it is resolved; the text is recorded).
+cross-split overlap (pass --overlap-resolution TEXT once it is resolved; the text is recorded). Expert folds are
+grouped by template (source ID) unless --grouping identity is given.
 """
 from __future__ import annotations
 
@@ -67,13 +68,15 @@ def truth_of(data):
 
 
 def load_groups(a, required=True):
+    """Expert-fold groups: one template (source ID) per group by default (docs/paper_final_template_folds.md, as the
+    feature-selection runs); the verified field/parent groups only with the explicit --grouping identity."""
     path = out_dir(a) / "dataset" / "groups.json"
     if a.grouping == "source":
-        return {}, "source IDs (historical; requested with --grouping source)"
+        return {}, "templates (source IDs)"
     if not path.exists():
         if required:
             raise SystemExit(f"{path} missing: run scripts/paper_final_identity.py (CASA) and the dataset stage, or "
-                             "pass --grouping source to use the historical source-ID folds")
+                             "use the default template grouping (--grouping source)")
         return {}, "source IDs"
     return json.loads(path.read_text()), "verified field/parent groups"
 
@@ -518,7 +521,105 @@ def stage_commands(a):
                       f"--output {path} --jobs 8    # {k} test {tag} ({state})")
 
 
-STAGES = dict(dataset=stage_dataset, validate=stage_validate, fit=stage_fit, test=stage_test, pipeline=stage_pipeline,
+def paper_numbers(out):
+    """{(group, item, quantity): value} of every number the paper quotes from one paper_final output folder."""
+    out = Path(out)
+    num = {}
+    t2 = out / "validation" / "table2.json"
+    if t2.exists():
+        for r in rp.read_json(t2)["rows"]:
+            for k in ("J", "eC_rmse", "eD_rmse", "macro_f1_mean", "macro_f1_any"):
+                num[("Table 1 (validation)", r["family"], k)] = r["metrics"][k]["value"]
+            d = r.get("eC_rmse_vs_candidate") or {}
+            for q in ("value", "lo", "hi"):
+                if d.get(q) is not None:
+                    num[("Table 1 (validation)", r["family"], f"eC_rmse diff vs xgb_mlp {q}")] = d[q]
+    t3 = out / "test" / "table3.json"
+    if t3.exists():
+        t = rp.read_json(t3)
+        for m, mets in t["models"].items():
+            for k, v in mets.items():
+                num[("test table", m, k)] = v["value"]
+            for q in ("lo", "hi"):
+                num[("test table", m, f"eC_rmse {q}")] = mets["eC_rmse"][q]
+        for q in ("value", "lo", "hi"):
+            num[("test table", "xgb_mlp - constant", f"eC_rmse {q}")] = t["difference_vs_constant"][q]
+        x = t["models"]["xgb_mlp"]
+        num[("abstract", "test", "eC RMSE")] = x["eC_rmse"]["value"]
+        num[("abstract", "test", "eC RMSE lo")] = x["eC_rmse"]["lo"]
+        num[("abstract", "test", "eC RMSE hi")] = x["eC_rmse"]["hi"]
+        num[("abstract", "test", "constant eC RMSE")] = t["models"]["training_constant"]["eC_rmse"]["value"]
+        for k in mt.KINDS:
+            num[("abstract", "test", f"recall {k}")] = x[f"recall_{k}"]["value"]
+        num[("abstract", "test", "recall any (any-error macro F1)")] = x["macro_f1_any"]["value"]
+    t4 = out / "pipeline" / "table4.json"
+    if t4.exists():
+        t = rp.read_json(t4)
+        for k in ("rmse_before", "rmse_after", "rmse_change", "observed_change"):
+            for q in ("value", "lo", "hi"):
+                num[("self-calibration", "paired", f"{k} {q}")] = t["paired"][k][q]
+        num[("self-calibration", "paired", "n")] = t["paired"]["n"]
+        for sub, v in t["subsets"].items():
+            for k in ("rmse", "mae", "r2"):
+                if isinstance(v.get(k), dict):
+                    num[("self-calibration", sub, k)] = v[k]["value"]
+        num[("abstract", "self-calibration", "RMSE before")] = t["paired"]["rmse_before"]["value"]
+        num[("abstract", "self-calibration", "RMSE after")] = t["paired"]["rmse_after"]["value"]
+        num[("abstract", "self-calibration", "measured eC change (model-independent)")] = t["paired"]["observed_change"]["value"]
+    return num
+
+
+def stage_compare(a):
+    """Old run (--compare-to) against this run for every quoted number -> comparison.csv / comparison.json."""
+    old, new = paper_numbers(ife._resolve(a.compare_to)), paper_numbers(out_dir(a))
+    rows = []
+    for key in list(dict.fromkeys([*old, *new])):
+        o, n = old.get(key), new.get(key)
+        rows.append(dict(group=key[0], item=key[1], quantity=key[2], old=o, new=n,
+                         change=None if o is None or n is None else n - o))
+    out = out_dir(a)
+    rp.write_csv(out / "comparison.csv", rows)
+    atomic_write_json(out / "comparison.json", dict(old=str(a.compare_to), new=str(out), rows=rows))
+    ch = next((r for r in rows if r["quantity"] == "measured eC change (model-independent)"), None)
+    if ch and ch["change"] is not None and abs(ch["change"]) > 1e-12:
+        raise SystemExit(f"model-independent measured eC change differs: {ch}")
+    print("COMPARISON", out / "comparison.csv", len(rows), "numbers", flush=True)
+
+
+def stage_gate(a):
+    """docs/paper_final_template_folds.md gate: the validation MLP stack must reproduce the saved PICK4 selection fit
+    (seed eC RMSE, epochs and predictions); writes validation/gate.json and exits nonzero if it does not."""
+    out = out_dir(a) / "validation"
+    fams = json.loads((out / "families.json").read_text())["families"]["xgb_mlp"]
+    ref = md.reference(a.confirm)
+    va = md.load_split(manifest(a, "val"), "val")
+    rows = np.asarray(va["row_ids"]).astype(str)
+    seeds, ok = {}, True
+    for s, p in zip(md.SEEDS, fams["files"]):
+        with np.load(out / p, allow_pickle=False) as z:
+            new_rows, new = z["row_ids"].astype(str), z["decoded"]
+        with np.load(Path(ref["folder"]) / f"seed{s}" / "predictions_val_xgb_mlp.npz", allow_pickle=False) as z:
+            old_rows, old = z["row_ids"].astype(str), z["decoded"]
+        same_rows = np.array_equal(new_rows, rows) and np.array_equal(old_rows, rows)
+        e = float(np.sqrt(np.mean((new[:, 3] - va["eC"]) ** 2)))
+        saved = ref["seeds"][s]
+        rec = dict(eC_rmse=e, saved_eC_rmse=saved["metrics"]["y_all"]["rmse"], epoch=fams["epochs"][str(s)],
+                   saved_epoch=saved["best_epoch"], same_rows=bool(same_rows),
+                   max_prediction_difference=float(np.max(np.abs(new - old))) if same_rows else None)
+        rec["passed"] = bool(same_rows and rec["epoch"] == rec["saved_epoch"] and abs(e - rec["saved_eC_rmse"]) < 1e-9
+                             and rec["max_prediction_difference"] < 1e-6)
+        ok &= rec["passed"]
+        seeds[str(s)] = rec
+    result = dict(passed=bool(ok), eC_rmse_mean=float(np.mean([v["eC_rmse"] for v in seeds.values()])),
+                  saved_eC_rmse_mean=float(np.mean([v["saved_eC_rmse"] for v in seeds.values()])), seeds=seeds,
+                  reference=ref["folder"])
+    atomic_write_json(out / "gate.json", result)
+    print("GATE", json.dumps(result), flush=True)
+    if not ok:
+        raise SystemExit("gate failed: the template-fold MLP stack does not reproduce the selection fit")
+
+
+STAGES = dict(dataset=stage_dataset, validate=stage_validate, fit=stage_fit, test=stage_test, pipeline=stage_pipeline, gate=stage_gate, compare=stage_compare,
               report=stage_report, commands=stage_commands)
 
 
@@ -532,7 +633,9 @@ def main(argv=None):
     ap.add_argument("--census", default="runs/v220-source-census")
     ap.add_argument("--identity", default="ml/runs/paper-final-v220/identity/identity.json")
     ap.add_argument("--radius", type=float, default=10., help="phase-centre match radius (arcsec)")
-    ap.add_argument("--grouping", choices=("identity", "source"), default="identity")
+    ap.add_argument("--grouping", choices=("source", "identity"), default="source",
+                    help="expert-fold groups: source = one template per group (default, paper); identity = verified "
+                         "field/parent groups (non-default)")
     ap.add_argument("--qa-run", default=QA_RUN)
     ap.add_argument("--recipe", default=pl.RECIPE)
     ap.add_argument("--autoflag-run", help="paired autoflag-on QA run for the sensitivity check")
@@ -540,11 +643,12 @@ def main(argv=None):
     ap.add_argument("--boot-seed", type=int, default=BOOT_SEED)
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--overlap-resolution", help="recorded resolution of listed cross-split identity links")
+    ap.add_argument("--compare-to", default="ml/runs/paper-final-v220", help="old run for the compare stage")
     ap.add_argument("--refreeze", action="store_true", help="rewrite a differing spec.json (only before test scoring)")
     a = ap.parse_args(argv)
     a.searches = dict(SEARCHES, v1_confirm=a.confirm)
     STAGES[a.stage](a)
-    if a.stage in ("dataset", "validate", "fit", "test", "pipeline"):
+    if a.stage in ("dataset", "validate", "fit", "test", "pipeline", "compare"):
         stage_report(a)
 
 

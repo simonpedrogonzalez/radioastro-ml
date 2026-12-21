@@ -179,7 +179,7 @@ def html_report(out):
              "<p class='note'>Plan: docs/paper_final_evaluation.md. Validation results (Table 2) are selection "
              "evidence; Tables 3–4 are the held-out test results of the frozen model. Every interval is a 95% "
              "source-bootstrap interval conditional on the fitted models.</p>"]
-    parts += section1(out) + section2(out) + section3(out) + section4(out)
+    parts += section1(out) + section2(out) + section3(out) + section4(out) + comparison(out)
     files = sorted(f for f in (p.relative_to(out) for p in out.rglob("*") if p.is_file())
                    if f.suffix in (".csv", ".png", ".pdf", ".json", ".txt")
                    and not {"bundle", "predictions", "shadow"} & set(f.parts))
@@ -189,6 +189,22 @@ def html_report(out):
         f"<li>{html.escape(t)}: <code>{html.escape(p)}</code></li>" for t, p in LINKS) + "</ul></body></html>")
     (out / "report.html").write_text("\n".join(parts))
     return out / "report.html"
+
+
+def comparison(out):
+    """Old run against this run for every quoted number (written by the compare stage)."""
+    path = out / "comparison.json"
+    if not path.exists():
+        return []
+    c = read_json(path)
+    fmt = lambda v: "" if v is None else (f"{v:.5g}" if isinstance(v, float) else str(v))
+    rows = "".join(f"<tr><td>{html.escape(r['group'])}</td><td>{html.escape(str(r['item']))}</td>"
+                   f"<td>{html.escape(r['quantity'])}</td><td>{fmt(r['old'])}</td><td>{fmt(r['new'])}</td>"
+                   f"<td>{fmt(r['change'])}</td></tr>" for r in c["rows"])
+    return [f"<h2>Old run against this run</h2><p class='note'>Old: <code>{html.escape(c['old'])}</code> (field-grouped "
+            f"expert folds); new: this run (template-grouped). <a href='comparison.csv'>comparison.csv</a></p>"
+            f"<table><tr><th>group</th><th>item</th><th>quantity</th><th>old</th><th>new</th><th>new − old</th></tr>"
+            f"{rows}</table>"]
 
 
 def _img(out, stem, caption):

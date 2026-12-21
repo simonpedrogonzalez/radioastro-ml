@@ -11,9 +11,9 @@ HUB_REPOSITORY = f"facebookresearch/dinov2:{HUB_REVISION}"
 
 
 class Classifier(nn.Module):
-    def __init__(self, backbone: nn.Module, num_classes: int) -> None:
+    def __init__(self, backbone: nn.Module, num_classes: int, channels: int = 4) -> None:
         super().__init__()
-        self.adapter = nn.Conv2d(4, 3, 1)
+        self.adapter = nn.Conv2d(channels, 3, 1)
         self.backbone = backbone
         self.head = nn.Linear(384, num_classes)
 

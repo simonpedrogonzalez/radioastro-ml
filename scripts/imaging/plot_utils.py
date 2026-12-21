@@ -37,6 +37,47 @@ def _fits_beam_geometry(header, fallback_beam: Optional[Beam]):
     return bmaj, bmin, 0.0 if bpa is None else bpa
 
 
+STANDARD_COLORMAP = "inferno"
+BEAM_EDGECOLOR = "lime"
+BEAM_LINEWIDTH = 1.5
+
+
+def standard_display(values, header):
+    """Canonical display plane: mJy/beam unless the FITS unit is dimensionless."""
+    bunit = str(header.get("BUNIT", "")).strip().casefold()
+    is_dimensionless = bunit in {"1", "dimensionless"}
+    value_multiplier = 1.0 if is_dimensionless else 1e3
+    display_unit = "dimensionless" if is_dimensionless else "mJy/beam"
+    return values * value_multiplier, display_unit, value_multiplier
+
+
+def draw_standard_image(axis, display, vmin, vmax):
+    """The canonical image artist (inferno, origin lower, linear vmin..vmax)."""
+    return axis.imshow(display, origin="lower", vmin=vmin, vmax=vmax, cmap=STANDARD_COLORMAP)
+
+
+def draw_beam_ellipse(axis, header, shape, bmaj, bmin, bpa, *, linewidth=BEAM_LINEWIDTH):
+    """Canonical restoring-beam ellipse in pixel coordinates, lower-left corner (12 % in from the edges)."""
+    from matplotlib.patches import Ellipse
+
+    dx = abs(float(header.get("CDELT1", float("nan"))))
+    dy = abs(float(header.get("CDELT2", float("nan"))))
+    if bmaj is None or bmin is None or not (dx > 0 and dy > 0):
+        return None
+    height, width = shape
+    return axis.add_patch(
+        Ellipse(
+            (0.12 * width, 0.12 * height),
+            width=float(bmin) / dx,
+            height=float(bmaj) / dy,
+            angle=bpa,
+            fill=False,
+            edgecolor=BEAM_EDGECOLOR,
+            linewidth=linewidth,
+        )
+    )
+
+
 def casa_image_to_png(
     image_path: Path,
     png_path: Path,
@@ -63,7 +104,6 @@ def casa_image_to_png(
         from astropy.wcs import WCS
         from matplotlib import patheffects
         from matplotlib.lines import Line2D
-        from matplotlib.patches import Ellipse
     except ImportError as exc:
         raise RuntimeError(
             "Astropy, NumPy, and Matplotlib are required to create image PNGs"
@@ -113,11 +153,7 @@ def casa_image_to_png(
         finite = np.isfinite(values)
         if not np.any(finite):
             raise RuntimeError(f"No finite pixels in {image_path}")
-        bunit = str(header.get("BUNIT", "")).strip().casefold()
-        is_dimensionless = bunit in {"1", "dimensionless"}
-        value_multiplier = 1.0 if is_dimensionless else 1e3
-        display_unit = "dimensionless" if is_dimensionless else "mJy/beam"
-        display = values * value_multiplier
+        display, display_unit, value_multiplier = standard_display(values, header)
         finite_values = display[finite]
         if display_limits_mjy_per_beam is not None:
             if len(display_limits_mjy_per_beam) != 2:
@@ -140,7 +176,7 @@ def casa_image_to_png(
 
         figure = plt.figure()
         axis = plt.subplot(projection=wcs)
-        artist = axis.imshow(display, origin="lower", vmin=vmin, vmax=vmax, cmap="inferno")
+        artist = draw_standard_image(axis, display, vmin, vmax)
         axis.set_xlabel("RA")
         axis.set_ylabel("Dec")
         axis.set_title(title or image_path.name)
@@ -226,21 +262,7 @@ def casa_image_to_png(
                 fontsize="small",
             )
         if draw_beam:
-            dx = abs(float(header.get("CDELT1", float("nan"))))
-            dy = abs(float(header.get("CDELT2", float("nan"))))
-            if bmaj is not None and bmin is not None and dx > 0 and dy > 0:
-                height, width = display.shape
-                axis.add_patch(
-                    Ellipse(
-                        (0.12 * width, 0.12 * height),
-                        width=float(bmin) / dx,
-                        height=float(bmaj) / dy,
-                        angle=bpa,
-                        fill=False,
-                        edgecolor="lime",
-                        linewidth=1.5,
-                    )
-                )
+            draw_beam_ellipse(axis, header, display.shape, bmaj, bmin, bpa)
         plt.tight_layout()
         figure.savefig(png_path, dpi=dpi)
         plt.close(figure)

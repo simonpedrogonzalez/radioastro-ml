@@ -16,6 +16,11 @@ Stages (prefix each with bin/run ml, locally and on CHPC):
   ML:   python -m scripts.negative_damage_examples --output OUT --plan
   ML:   python -m scripts.create_dataset_v2_matched --output OUT --execute --parallel 3
   ML:   python -m scripts.negative_damage_examples --output OUT --report       -> OUT/report.html
+With --plan --realizations N the three experiments are repeated over N noise realizations (seeds
+stream_seed(config_seed, source, f"noise:{i}"), one unit per realization holding its control, targets and sweeps,
+so every damage is a matched difference). shards/N{N}.json puts one realization per shard, so
+`--execute --num-shards N --shard 0` is a one-realization smoke run whose cases the full run reuses.
+--report then writes results_realizations.json (per realization and sweep value) instead of the images.
 The dataset run is only read, for its configuration (imaging setup and noise seeds).
 """
 from __future__ import annotations
@@ -89,7 +94,9 @@ def setup(output, dataset):
 
 # ---------------------------------------------------------------- stage 2: plan
 
-def plan(output):
+def plan(output, realizations=None):
+    if realizations is not None:
+        return plan_realizations(output, int(realizations))
     output = output.resolve()
     index = json.loads((output / "source_index.json").read_text())
     config = index["configuration"]
@@ -132,6 +139,89 @@ def plan(output):
     print("PLAN", len(cases), "cases,", len(units), "units, source", SOURCE)
 
 
+def plan_realizations(output, n):
+    """The same experiments over n noise realizations; one unit (all cases of one realization) per realization."""
+    if n < 1:
+        raise ValueError("--realizations must be >= 1")
+    output = output.resolve()
+    index = json.loads((output / "source_index.json").read_text())
+    config = index["configuration"]
+    if SOURCE not in index["ids"]:
+        raise ValueError(f"{SOURCE} was not prepared in {output}")
+    p = json.loads((output / "prepared" / f"{SOURCE}.json").read_text())
+    snr0 = float(p["nominal_source_snr"])
+    seeds = [stream_seed(config["seed"], SOURCE, f"noise:{i}") for i in range(n)]
+    cases, units, experiments = {}, [], [dict(id=name, antenna=e["antenna"], target=list(e["target"]),
+                                              dimmer=e["dimmer"], title=e["title"], claim=e["claim"], items=[])
+                                         for name, e in EXPERIMENTS.items()]
+    for i, seed in enumerate(seeds):
+        mine = []
+        for exp, (name, e) in zip(experiments, EXPERIMENTS.items()):
+            items = [("control", None, physics()), ("target", None, physics(e["target"]))]
+            items += [("sweep", v, physics(e["target"], (e["dimmer"], v))) for v in e["sweep"]]
+            for role, value, x in items:
+                a = 1. if x["r"] is None else max(1., x["r"] * snr0)
+                case = canonical_case(SOURCE, p["reference_sha256"], i, seed, x["A"], x["phi"], a, e["antenna"])
+                if case["id"] not in cases:
+                    cases[case["id"]] = case
+                    mine.append(case["id"])
+                exp["items"].append(dict(realization=i, noise_seed=seed, role=role, value=value, a=a,
+                                         case=case["id"], **x))
+        units.append(dict(id=f"{SOURCE}:n{i}", source=SOURCE, slot=i, recipe=None, cases=mine))
+    source_plans = [dict(source=SOURCE, split=config["split"], recipes=[], units=units, rows=[], cases=list(cases.values()),
+                         noise_seeds=seeds, counts=dict(units=len(units), cases=len(cases)))]
+    payload = json.loads(json.dumps(dict(
+        schema=3, split=config["split"], smoke=False, configuration=config, configuration_hash=digest(config),
+        source_index=index["audit"], prepared_sources=[p], source_plans=source_plans,
+        experiment=dict(kind="dimming_sweeps_realizations", realizations=n, snr0=snr0,
+                        antenna_share={str(e["antenna"]): antenna_share(p["norms"], e["antenna"])
+                                       for e in EXPERIMENTS.values()}, experiments=experiments),
+        counts=dict(sources=1, units=len(units), cases=len(cases)))))
+    path = output / "plan.json"
+    if path.exists() and json.loads(path.read_text()) != payload:
+        raise ValueError("Plan changed; use a fresh output directory")
+    atomic_write_json(path, payload)
+    (output / "shards").mkdir(exist_ok=True)
+    sha = file_sha(path)
+    atomic_write_json(output / "shards" / "N1.json", dict(num_shards=1, plan_sha256=sha,
+                                                          owner={u["id"]: 0 for u in units}, estimated_serial_seconds=[0]))
+    atomic_write_json(output / "shards" / f"N{n}.json", dict(num_shards=n, plan_sha256=sha,
+                                                             owner={u["id"]: u["slot"] for u in units},
+                                                             estimated_serial_seconds=[0] * n))
+    print("PLAN", len(cases), "cases,", len(units), "units (realizations), source", SOURCE)
+
+
+def report_realizations(output, p):
+    """eC and matched damage per realization and sweep value (committed case records only)."""
+    rows, missing = [], []
+    for e in p["experiment"]["experiments"]:
+        for i in range(p["experiment"]["realizations"]):
+            items = [it for it in e["items"] if it["realization"] == i]
+            recs = {}
+            for it in items:
+                path = output / "cases" / it["case"] / "case.json"
+                if not (path.is_file() and path.with_suffix(".seal.json").is_file()):
+                    missing.append(it["case"])
+                    continue
+                recs[it["case"]] = json.loads(path.read_text())["eC"]
+            target = next(it for it in items if it["role"] == "target")
+            control = next(it for it in items if it["role"] == "control")
+            if target["case"] not in recs:
+                continue
+            for it in items:
+                if it["case"] in recs:
+                    rows.append(dict(experiment=e["id"], realization=i, noise_seed=it["noise_seed"], role=it["role"],
+                                     value=it["value"], case=it["case"], eC=recs[it["case"]],
+                                     eC_fixed=recs[target["case"]], eC_control=recs.get(control["case"]),
+                                     damage=recs[it["case"]] - recs[target["case"]] if it["role"] == "sweep" else None))
+    atomic_write_json(output / "results_realizations.json", dict(
+        source=p["prepared_sources"][0]["id"], realizations=p["experiment"]["realizations"],
+        experiments={e["id"]: dict(antenna=e["antenna"], target=e["target"], dimmer=e["dimmer"])
+                     for e in p["experiment"]["experiments"]},
+        missing_cases=sorted(set(missing)), rows=rows))
+    print("RESULTS", output / "results_realizations.json", len(rows), "rows,", len(set(missing)), "missing cases")
+
+
 # ---------------------------------------------------------------- stage 3: report
 
 def report(output):
@@ -144,6 +234,8 @@ def report(output):
 
     output = output.resolve()
     p = json.loads((output / "plan.json").read_text())
+    if p["experiment"].get("realizations") is not None:
+        return report_realizations(output, p)
     x = p["prepared_sources"][0]
     sid, snr0 = x["id"], p["experiment"]["snr0"]
     with np.load(output / x["reference_masks"]) as m:
@@ -261,13 +353,15 @@ def main():
     g.add_argument("--setup", action="store_true")
     g.add_argument("--plan", action="store_true")
     g.add_argument("--report", action="store_true")
+    ap.add_argument("--realizations", type=int, default=None,
+                    help="--plan: repeat the experiments over this many noise realizations")
     a = ap.parse_args()
     if a.setup:
         if a.dataset is None:
             ap.error("--setup needs --dataset")
         setup(a.output, a.dataset)
     elif a.plan:
-        plan(a.output)
+        plan(a.output, a.realizations)
     else:
         report(a.output)
 
