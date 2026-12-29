@@ -26,7 +26,7 @@ Make $\lVert\Delta V/\sigma\rVert_2$ equal, not similar. Compute it for the phas
 
 Layout: images only, no scatter plot. Two panels side by side with one shared colorbar, two thirds of the width (4.4 in, `width=.66\linewidth`), about 2.2 in high.
 - Show the restored image $I$ of each case, in the standard image style (see "Images" below), on one shared color scale.
-- Inside each panel, a short text with the error and its parameter, $\lVert\Delta V/\sigma\rVert_2$ (same number of digits in both) and $e_C$.
+- No text inside the panels (revised 2026-12-17: the white text over the image was not legible, so remove it). The error, $\lVert\Delta V/\sigma\rVert_2$ and $e_C$ go in the caption instead, and the panel letters (a), (b) stay above the panels.
 - Report for the caption: template, antenna, $\phi$, $a$ and $r$, both measured $\lVert\Delta V/\sigma\rVert_2$ and their relative difference, both $e_C$.
 
 ## 2. `fig-census`: the templates (Section 2, replaces `band-config.png` and `source-flux.png`)
@@ -64,6 +64,7 @@ Data: new CHPC run, e.g. `runs/negative-damage-realizations-<date>`, with `scrip
 
 Layout: full width, one row, 3 panels, about 2.3 in high.
 - x = the swept parameter: $A$ (log axis, plain ticks 1, 2, 5, 10, 20) in (a), $A$ (log axis, plain ticks 0.01, 0.1, 1) in (b), $r$ (log axis) in (c).
+- Revised 2026-12-28: (a) on a **linear** $A$ axis (1 to 20, plain ticks e.g. 1, 5, 10, 15, 20), with no log minor ticks. The log axis with plain major ticks looked like a linear axis with odd minor ticks. (b) and (c) stay as they are. See `docs/paper_figures_sections_3_4.md` §0.
 - y = the damage of the swept error, i.e. the change of $e_C$ when it is added to the fixed error, $\Delta e_{C,k}=e_C-e_C^{(-k)}$ with $k$ the swept type. y label e.g. "amplitude damage $\Delta e_{C,k}$" in (a) and (b) and "noise damage $\Delta e_{C,k}$" in (c).
 - A thin horizontal line at 0. Below 0 means adding the error improved the recovery. Shade the region below 0 very lightly or label it once.
 - The fixed error and its $e_C$ go in a short text inside each panel (e.g. "noise $r=0.5$ fixed, $e_C=0.84$"), not as a title.
@@ -100,6 +101,7 @@ Layout: full width, 2 rows (top $e_C$, bottom $e_D$), about 4.4 in high, shared 
 - In each row, one distribution per column: all cases, then control, amp, phase, noise, amp+phase, amp+noise, phase+noise, amp+phase+noise (9 columns).
 - Vertical distributions: y = the target value, and each column shows a histogram drawn sideways (or a violin), normalized to the same maximum width. Add a short median tick. Columns of single errors use their error-type color, mixtures and "all" a neutral gray.
 - y axis: linear if the shapes are readable. If the controls and weak errors are squeezed at 0, use a log axis with plain tick labels (0.001, 0.01, 0.1, 1) and say which in the report.
+- Revised 2026-12-28: try a **linear** y axis (see `docs/paper_figures_sections_3_4.md` §0), and keep the log version next to it for comparison.
 - Dashed horizontal lines at $e_C=0.05$ and $0.9$ in the top row.
 - Short x labels (e.g. "amp+ph+noise") without rotation if possible. Counts per column go in the report, not the ticks.
 - Report for the caption: the number of cases per column and the medians.
