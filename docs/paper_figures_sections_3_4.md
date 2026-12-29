@@ -64,8 +64,43 @@ Layout: full width, one row, about 3 in high, two panels.
 - `tab:after` now shows the prediction RMSE before, after and the change (after minus before, with its 95% source-bootstrap interval), for all scored cases, the changed cases and the verified unchanged cases. `table4.json` has the before RMSE and change only for all scored cases. Add the before RMSE and the paired change with interval for the changed and the verified-unchanged subsets (same 10000 draws, seed 20261214), and write them to `table4.csv/json` and the report. Do not refit anything.
 - `tab:families` now has the image-model rows of `ml/runs/image-models-v220`. Their $e_D$ RMSE is not in the synced report (`table2_image_models.csv` and `supplement_image_models.csv` did not sync). Add the $e_D$ RMSE column to the report table, or make sure both CSVs sync.
 
+## 6. Revisions after the paper review (2026-12-29) [USER]
+
+The figures of `reports/paper-figures` (runs/paper-figures-34-20261228) went into the paper. The review asks for the changes below. Re-plot into a new run folder (e.g. `runs/paper-figures-34-<date>-v2`), keep the old files, and keep the file names, so the paper only needs the new PNGs. All rules above still hold (no log axes, `COMBO_STYLE`, sizes, `AGENTS.md` checks). `fig-recall-damage` and `fig-targets-log` stay as they are.
+
+### 6.1 `fig-parity`: amplitude E/O and phase E/O (instead of control and phase)
+
+Use the layout of `fig-parity-ampphase` and make it the main `fig-parity.png`: (c, d) E and O of an amplitude-only case, (e, f) E and O of a phase-only case. Top row unchanged. Fixes:
+- The phase case must show the odd signature clearly. The current one ($\phi=64.7^\circ$, $q_E=0.43$, $q_O=0.81$) already has a strong even part, and its E map looks almost the same as the amplitude E map. Choose a phase-only case with $20^\circ\le|\phi|\le45^\circ$ and the largest $q_O-q_E$, and an amplitude-only case with $|\ln A|\ge0.5$ and the largest $q_E-q_O$, on the same template, antenna and noise seed if possible (else the closest match, and say so).
+- Check that the four maps are four different arrays (the amp E and phase E maps of the variant look nearly identical. Confirm this is real and not a plotting bug, e.g. print the hash and the RMS of each map in the report).
+- Shared symmetric colour scale stays. Report template, antenna, $\phi$, $A$, $q_E$, $q_O$ of both cases.
+- Explain the level of 0.40 in the report: for pure noise $\mathrm{mean}(E^2)=\mathrm{mean}(O^2)=\sigma^2/2$, so $q=\log 1.5=0.405$, which matches the control and the phase + noise curves. The phase-only medians at small $|\phi|$ ($q_E\approx0.02$) are far below that level. State whether the cases of `runs/parity-vs-phase-v220-train` include thermal noise, and how $\sigma_a$ is set when they do not, so the caption can say what the curves are.
+
+### 6.2 `fig-pred` (b): round, readable bins
+
+The training-decile bins give odd edges (0.03, 0.06, ...), very narrow low bins with tiny intervals and one open last bin ($e_C>0.63$) that holds the whole tail, so its interval is huge. Replace them:
+- Fixed bins of true $e_C$ with round edges: 0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.9, 1.5, 2 (test counts about 464, 432, 717, 408, 373, 283, 73, 32). The 0.05 and 0.9 edges match the dashed lines of `fig-targets` and `fig-ranges`. The 23 cases with $e_C>2$ are the same ones cut from (a): leave them out of (b) and give their RMSE in the report.
+- x axis: linear true $e_C$ from 0 to 2. Draw each bin as a point at the median true $e_C$ of its cases with a horizontal bar for the bin span and the 95% source-bootstrap interval as a vertical bar, so the bin widths are visible.
+- Also give in the report, per bin: n, number of templates, RMSE with interval, and the RMSE divided by the median true $e_C$ (relative error). If one bin has fewer than 30 cases or fewer than 10 templates, merge it with its neighbour and say so.
+- Optional variant `fig-pred-relative.png`: the same panel (b) with relative RMSE on y, for comparison.
+
+### 6.3 `fig-recall`: add F1, not only recall
+
+Review question: why recall and not F1? Recall per strength bin is the only measure that is defined there, because the cases without the error have no strength, so precision per strength bin does not exist. Keep the recall panels (a to c) and add a bottom row (d to f), one panel per type, with F1 by context:
+- For error type $k$ and context $c$ (the set of other errors present: none, the other gain error, noise, both, and for noise: none, amplitude, phase, both), positives are the cases of combination $c\cup\{k\}$ and negatives the cases of combination $c$. So each F1 answers "given these other errors, can the model tell whether $k$ is there too". Threshold 0.5, mean of the three seeds, 95% source-bootstrap interval, test split.
+- Draw precision, recall and F1 (positive class) as three markers per context (grouped points with error bars, not bars), contexts on x in the same order and style as the legend of (a to c).
+- Report the table (n positives, n negatives, precision, recall, F1 with intervals) per type and context, and the same on validation. Figure height may grow to about 4.4 in.
+
+### 6.4 `fig-selfcal`: predicted against measured $e_C$, before and after
+
+Review: the after-against-before panel and the error-against-error panel are not useful. Replace both with the model's predictions:
+- (a) Predicted against measured $e_C$ before self-calibration, (b) the same after self-calibration, on the 1,865 changed cases (the 881 verified unchanged cases are identical in both panels: leave them out and say so). Same linear axes in both panels (0 to 2, cut points as triangles on the edge, counts in the report), identity line, `COMBO_STYLE` colour and marker, legend on top as now.
+- Report per panel and per combination: n, RMSE, and the mean measured $e_C$.
+- Keep the current panel (a) (measured after against before) as the variant `fig-selfcal-measured.png`, one panel, 3.3 in wide.
+
 ## Done when
 
 - `fig-snrcorr`, `fig-interactions` and `fig-targets` re-plotted (§0), `fig-parity` (and its variant), `fig-pred`, `fig-recall` and `fig-selfcal` exist at the sizes above, pass the `AGENTS.md` checks, and are in the run's `report.html` with their caption numbers. The new figures (§1 to §4) and the re-plotted `fig-targets` and `fig-interactions` (a) use no log axes.
 - The `fig-recall` report has the findings sentences.
 - The `tab:after` subset numbers and the image-model $e_D$ RMSE are in their reports.
+- §6: `fig-parity` (amp and phase E/O), `fig-pred` (round bins), `fig-recall` (with the F1 row) and `fig-selfcal` (predicted against measured, before and after) re-plotted with their report tables, plus the variants `fig-selfcal-measured` and (optional) `fig-pred-relative`.
