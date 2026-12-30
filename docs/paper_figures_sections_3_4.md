@@ -98,9 +98,19 @@ Review: the after-against-before panel and the error-against-error panel are not
 - Report per panel and per combination: n, RMSE, and the mean measured $e_C$.
 - Keep the current panel (a) (measured after against before) as the variant `fig-selfcal-measured.png`, one panel, 3.3 in wide.
 
+## 7. Second review of `fig-parity` (2026-12-30) [USER]
+
+Replaces the §6.1 layout. Write the outputs to `reports/paper-figures/v3-20261230/` (keep v2 as it is).
+- **(a) one line plot instead of two panels.** Median $q_E$ and median $q_O$ against the injected phase error, phase-only cases of `runs/parity-vs-phase-v220-train` only, $15^\circ$ bins, each with its 25th to 75th percentile band (the band must be visible for both lines). Drop the phase + Gaussian noise curves. Two colours from `paper_style.py`, legend "$q_E$ (even)" and "$q_O$ (odd)". A thin grey dotted line at $\log 1.5$ labelled "pure noise" is optional, include it only if it stays readable.
+- **(b to e) four maps:** (b) restored image $I$ of a control case, (c) odd part $O$ of its residual, (d) restored image of the same template, antenna and noise seed with a phase-only error, (e) odd part of its residual. Use the phase case of §6.1 (1445+099, $\phi=-37.5^\circ$) unless a case with a clearer odd pattern exists in $20^\circ\le|\phi|\le45^\circ$. Central $128\times128$ pixels, restoring-beam ellipse, one colour scale for (b, d) and one symmetric colour scale for (c, e).
+- The features use the odd part of the residual. Check in the report that the odd part of $I$ is the same map up to noise (the centred point source is even) and say so, so the caption can call it "the odd part" without ambiguity.
+- Layout: (a) left at about 40% of the width, the four maps as a 2×2 block on the right (rows control and phase error, columns $I$ and $O$), full text width, row and column labels on the maps.
+- Report: template, antenna, $\phi$, $q_E$ and $q_O$ of both cases, number of cases per bin in (a), and the medians per bin.
+
 ## Done when
 
 - `fig-snrcorr`, `fig-interactions` and `fig-targets` re-plotted (§0), `fig-parity` (and its variant), `fig-pred`, `fig-recall` and `fig-selfcal` exist at the sizes above, pass the `AGENTS.md` checks, and are in the run's `report.html` with their caption numbers. The new figures (§1 to §4) and the re-plotted `fig-targets` and `fig-interactions` (a) use no log axes.
 - The `fig-recall` report has the findings sentences.
 - The `tab:after` subset numbers and the image-model $e_D$ RMSE are in their reports.
 - §6: `fig-parity` (amp and phase E/O), `fig-pred` (round bins), `fig-recall` (with the F1 row) and `fig-selfcal` (predicted against measured, before and after) re-plotted with their report tables, plus the variants `fig-selfcal-measured` and (optional) `fig-pred-relative`.
+- §7: `fig-parity` remade (one line plot with $q_E$ and $q_O$ of the phase-only cases, control and phase-error $I$ and $O$ maps) in `paper-figures/v3-20261230/` with its report table.
