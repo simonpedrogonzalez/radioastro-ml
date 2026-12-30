@@ -107,6 +107,35 @@ Replaces the §6.1 layout. Write the outputs to `reports/paper-figures/v3-202612
 - Layout: (a) left at about 40% of the width, the four maps as a 2×2 block on the right (rows control and phase error, columns $I$ and $O$), full text width, row and column labels on the maps.
 - Report: template, antenna, $\phi$, $q_E$ and $q_O$ of both cases, number of cases per bin in (a), and the medians per bin.
 
+## 8. Third review (2026-12-30) [USER]
+
+Write everything to `reports/paper-figures/v4-20261230/` (figures) and `ml/runs/paper-review3-20261230/` (numbers). All fits in the final-run configuration (template folds, Intel `--constraint='skl|csl'`, seeds 45 to 47), as in `paper-final-v220-templatefolds`. In the paper, "base features" are now called BS+E/O (BS = basic image statistics, plus the even and odd features, 22 inputs). Use these names in reports and tables.
+
+### 8.1 `fig-parity`: new layout (replaces §7)
+- **Row 1, (a), full width:** the §7 line plot of median $q_E$ and $q_O$ against $|\phi|$ (phase-only cases, $15^\circ$ bins, 25th to 75th percentile bands). Replace the dotted $\log1.5$ line by the measured pure-noise level: the median $q_E$ and $q_O$ of the 154 training controls, drawn as a horizontal grey band (25th to 75th percentile) with its median line, labelled "controls (noise only)". This shows that the noise level is measured, not assumed.
+- **Rows 2 and 3, (b to g), six small maps in a 2×3 grid:** columns restored image $I$, even part $E$ and odd part $O$ of the residual. Row 2 an amplitude-only case, row 3 a phase-only case, same template, antenna and noise seed (use the §6.1 selection rules, the amplitude case with $|\ln A|\ge0.5$ and largest $q_E-q_O$, the phase case with $20^\circ\le|\phi|\le45^\circ$ and largest $q_O-q_E$, closest match if not the same template, and say so).
+- **One colour scale and one colour bar for all six maps.** Choose a symmetric scale that shows the error patterns (e.g. the 99.5th percentile of $|E|$ and $|O|$ over both cases), so the source in $I$ saturates. Draw the colour bar once, at the right of the grid.
+- Share the axes: tick labels only on the left column and the bottom row, column titles on top, row labels ("amplitude error", "phase error") on the left. Central $128\times128$ pixels, beam ellipse in the first map only.
+- Report: both cases (template, antenna, $A$, $\phi$, $q_E$, $q_O$), the control medians and quartiles, and the colour scale.
+
+### 8.2 `fig-stack-products`: thumbnails for the model diagram
+The paper draws the MLP stack in TikZ (`fig:stack`) and needs a stack of real imaging products at its input. Save six square thumbnails of one case (the phase case of 8.1), one PNG each: `D.png`, `PSF.png`, `M.png`, `C.png`, `R.png`, `I.png` in `v4-20261230/stack/`. 600×600 px, central $128\times128$ pixels, no axes, no colour bar, no text, thin black frame, each with its own symmetric asinh scale so its structure is visible (the PSF and $M$ included).
+
+### 8.3 `fig-rings`: the radial rings (new, Section 3.3)
+One figure, about 6.7×2.6 in, two panels: (a) the smoothed model $C$ of one case with the ring boundaries $\rho=0.5, 1, 2, 4$ drawn as beam-shaped ellipses, (b) the residual $R$ of the same case with the boundaries $\rho=2, 4, 8, 16$. Use a case with a visible error pattern (e.g. the amplitude case of 8.1). Crop each panel so its outer ring fits. Label the rings by their $\rho$ value. Same image style as the other maps.
+
+### 8.4 `fig-pred` (a): visible markers
+Larger markers (about twice the current area) with alpha around 0.5, so overlapping cases stay readable, keeping `COMBO_STYLE`. The triangles at the edge stay opaque. Panel (b) unchanged.
+
+### 8.5 `fig-selfcal-examples`: what the pipeline did (new, Section 4.2)
+Like the per-case images of `runs/vla-pipeline-qa-v2-220-test-256-center-on-20261207-compare`, but paper-ready. Four rows: Solved, Improved, Similar and Degraded (the report's recovery labels), one typical test case each (closest to the median change of its label, not the most extreme). Columns: restored image before, restored image after, and the residual after. One shared colour scale per row. Above each row: the error combination, the injected $A$ and $\phi$, $e_C$ before and after, and the predicted $e_C$ before and after (mean of the three seeds). Report the selection rule and how many test cases have each label.
+
+### 8.6 Rerun of `tab:families-ablation` on the final split
+The table was run on the earlier split (100 training and 21 validation templates) and its numbers (e.g. $J=0.72$ for BS+E/O) cannot be compared with `tab:sets` ($J=1.192$ on the 33 validation templates). Rerun its six rows on the final split (154 training, 33 validation templates): BS+E/O, + amplitude, + Fourier (its best blocks alone), + radial, + amplitude + radial, + amplitude + radial + Fourier, with the same columns ($J$, $e_C$ RMSE, its change against BS+E/O) plus $\overline{F}_1$. The BS+E/O row must reproduce `tab:sets` (1.192, 0.2006), else stop and report. State the exact blocks of each row.
+
+### 8.7 Which part of $J$ the selected set improves
+For BS+E/O, all candidates and the selected set (validation, mean of three seeds), give each term of $J$ separately: the scaled squared error of each of the 7 regression outputs ($e_C$, $e_D$, $\Delta e_{C,k}$, $\Delta D_k$) and the BCE of each of the 3 presence outputs, with their share of $J$. Also give the per-template paired $J$ differences of the selected set against BS+E/O (how many of the 33 templates improve, and which templates drive the upper end of the interval).
+
 ## Done when
 
 - `fig-snrcorr`, `fig-interactions` and `fig-targets` re-plotted (§0), `fig-parity` (and its variant), `fig-pred`, `fig-recall` and `fig-selfcal` exist at the sizes above, pass the `AGENTS.md` checks, and are in the run's `report.html` with their caption numbers. The new figures (§1 to §4) and the re-plotted `fig-targets` and `fig-interactions` (a) use no log axes.
@@ -114,3 +143,4 @@ Replaces the §6.1 layout. Write the outputs to `reports/paper-figures/v3-202612
 - The `tab:after` subset numbers and the image-model $e_D$ RMSE are in their reports.
 - §6: `fig-parity` (amp and phase E/O), `fig-pred` (round bins), `fig-recall` (with the F1 row) and `fig-selfcal` (predicted against measured, before and after) re-plotted with their report tables, plus the variants `fig-selfcal-measured` and (optional) `fig-pred-relative`.
 - §7: `fig-parity` remade (one line plot with $q_E$ and $q_O$ of the phase-only cases, control and phase-error $I$ and $O$ maps) in `paper-figures/v3-20261230/` with its report table.
+- §8: `fig-parity` (new layout), the six stack thumbnails, `fig-rings`, `fig-pred` (a) with larger markers, `fig-selfcal-examples` in `paper-figures/v4-20261230/`, and the rerun of `tab:families-ablation` and the $J$ breakdown in `ml/runs/paper-review3-20261230/`.
